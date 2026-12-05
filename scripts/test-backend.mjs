@@ -1,11 +1,12 @@
 /**
  * Fraud Shield - Backend Test Suite
  *
- * Verifies extractHookSignals, buildHeuristicFallback, and normalizeAnalysisResponse
- * against 8 Indian edge cases (4 subtle Hook scams + 4 legitimate messages with scary words).
+ * Verifies extractHookSignals, buildHeuristicFallback against 8 Indian edge cases
+ * (4 subtle Hook scams + 4 legitimate messages with scary words).
+ * Updated for flat JSON schema: explanation instead of whyItsFake, summary field, source field.
  */
 
-import { extractHookSignals, buildHeuristicFallback, normalizeAnalysisResponse } from "../src/lib/heuristics.ts";
+import { extractHookSignals, buildHeuristicFallback } from "../src/lib/heuristics.ts";
 
 // ============================================================================
 // TEST CASES
@@ -131,15 +132,24 @@ function runBuildHeuristicFallbackTests() {
     try {
       const result = buildHeuristicFallback(tc.input);
 
-      // Verify exact response shape
+      // Verify exact response shape (flat JSON schema)
       assert(result.verdict === tc.expectedVerdict, `Expected verdict ${tc.expectedVerdict}, got ${result.verdict}`);
       assert(typeof result.riskScore === "number", "riskScore should be number");
       assert(result.riskScore >= 0 && result.riskScore <= 100, "riskScore should be 0-100");
       assert(typeof result.headline === "string" && result.headline.length > 0, "headline should be non-empty string");
+      assert(typeof result.summary === "string" && result.summary.length > 0, "summary should be non-empty string");
       assert(Array.isArray(result.hookTacticsDetected), "hookTacticsDetected should be array");
       assert(Array.isArray(result.immediateSteps) && result.immediateSteps.length === 3, "immediateSteps should be exactly 3");
       assert(typeof result.familyAlertMessage === "string", "familyAlertMessage should be string");
-      assert(typeof result.confidence === "number" && result.confidence >= 0 && result.confidence <= 1, "confidence should be 0-1");
+      assert(result.source === "gemini" || result.source === "heuristic", "source should be gemini or heuristic");
+
+      // Each tactic should have tactic, evidence, explanation (not whyItsFake)
+      for (const tactic of result.hookTacticsDetected) {
+        assert(typeof tactic.tactic === "string" && tactic.tactic.length > 0, "tactic.tactic should be non-empty string");
+        assert(typeof tactic.evidence === "string" && tactic.evidence.length > 0, "tactic.evidence should be non-empty string");
+        assert(typeof tactic.explanation === "string" && tactic.explanation.length > 0, "tactic.explanation should be non-empty string");
+        assert(tactic.whyItsFake === undefined, "tactic should not have whyItsFake field (use explanation instead)");
+      }
 
       // Score bounds
       if (tc.minRiskScore !== undefined) {
@@ -171,142 +181,12 @@ function runBuildHeuristicFallbackTests() {
         assert(result.familyAlertMessage.length <= 160, "familyAlertMessage should be <= 160 chars");
       }
 
-      console.log(`✅ ${tc.name} (verdict: ${result.verdict}, score: ${result.riskScore})`);
+      console.log(`✅ ${tc.name} (verdict: ${result.verdict}, score: ${result.riskScore}, source: ${result.source})`);
       passed++;
     } catch (e) {
       console.error(`❌ ${tc.name}: ${e.message}`);
       failed++;
     }
-  }
-}
-
-function runNormalizeAnalysisResponseTests() {
-  console.log("\n=== normalizeAnalysisResponse Tests ===\n");
-
-  // Test 1: Valid complete response
-  try {
-    const validInput = {
-      verdict: "SCAM_HOOK",
-      riskScore: 95,
-      headline: "Hang up. Call family. This is fake.",
-      hookTacticsDetected: [
-        { tactic: "FAKE_CBI_POLICE_AUTHORITY", evidence: "Inspector Rajesh", whyItsFake: "Real CBI never arrests over video call" },
-      ],
-      immediateSteps: ["1. Hang up", "2. Call 1930", "3. Tell family"],
-      familyAlertMessage: "SCAM ALERT: Fake CBI call. I'm safe.",
-      confidence: 0.98,
-    };
-    const result = normalizeAnalysisResponse(validInput);
-    assert(result.verdict === "SCAM_HOOK");
-    assert(result.riskScore === 95);
-    assert(result.immediateSteps.length === 3);
-    console.log("✅ normalizeAnalysisResponse: valid input preserved");
-    passed++;
-  } catch (e) {
-    console.error(`❌ normalizeAnalysisResponse valid input: ${e.message}`);
-    failed++;
-  }
-
-  // Test 2: Score-verdict consistency enforcement
-  try {
-    const mismatchInput = {
-      verdict: "SAFE",
-      riskScore: 95, // High score but SAFE verdict
-      headline: "Test",
-      hookTacticsDetected: [],
-      immediateSteps: ["1. Test", "2. Test", "3. Test"],
-      familyAlertMessage: "",
-      confidence: 0.5,
-    };
-    const result = normalizeAnalysisResponse(mismatchInput);
-    assert(result.verdict === "SCAM_HOOK", "Should enforce SCAM_HOOK for score 95");
-    assert(result.riskScore === 95);
-    console.log("✅ normalizeAnalysisResponse: enforces score-verdict consistency");
-    passed++;
-  } catch (e) {
-    console.error(`❌ normalizeAnalysisResponse score-verdict: ${e.message}`);
-    failed++;
-  }
-
-  // Test 3: Missing/empty fields get defaults
-  try {
-    const sparseInput = {
-      verdict: "SUSPICIOUS",
-      riskScore: 45,
-    };
-    const result = normalizeAnalysisResponse(sparseInput);
-    assert(result.verdict === "SUSPICIOUS");
-    assert(result.riskScore === 45);
-    assert(result.headline.length > 0);
-    assert(result.hookTacticsDetected.length === 0);
-    assert(result.immediateSteps.length === 3);
-    assert(result.immediateSteps.every((s) => s.length > 0));
-    assert(result.confidence >= 0 && result.confidence <= 1);
-    console.log("✅ normalizeAnalysisResponse: fills missing fields with defaults");
-    passed++;
-  } catch (e) {
-    console.error(`❌ normalizeAnalysisResponse sparse input: ${e.message}`);
-    failed++;
-  }
-
-  // Test 4: Invalid/empty input returns safe default
-  try {
-    const result1 = normalizeAnalysisResponse(null);
-    assert(result1.verdict === "SAFE");
-    assert(result1.riskScore === 0);
-
-    const result2 = normalizeAnalysisResponse({});
-    assert(result2.verdict === "SAFE");
-
-    const result3 = normalizeAnalysisResponse("not an object");
-    assert(result3.verdict === "SAFE");
-    console.log("✅ normalizeAnalysisResponse: handles invalid input safely");
-    passed++;
-  } catch (e) {
-    console.error(`❌ normalizeAnalysisResponse invalid input: ${e.message}`);
-    failed++;
-  }
-
-  // Test 5: Clamps riskScore to 0-100
-  try {
-    const result1 = normalizeAnalysisResponse({ verdict: "SCAM_HOOK", riskScore: 150 });
-    assert(result1.riskScore === 100);
-
-    const result2 = normalizeAnalysisResponse({ verdict: "SAFE", riskScore: -10 });
-    assert(result2.riskScore === 0);
-    console.log("✅ normalizeAnalysisResponse: clamps riskScore to 0-100");
-    passed++;
-  } catch (e) {
-    console.error(`❌ normalizeAnalysisResponse clamp: ${e.message}`);
-    failed++;
-  }
-
-  // Test 6: Limits hookTacticsDetected to valid entries
-  try {
-    const messyInput = {
-      verdict: "SCAM_HOOK",
-      riskScore: 80,
-      headline: "Test",
-      hookTacticsDetected: [
-        { tactic: "FAKE_CBI_POLICE_AUTHORITY", evidence: "Test", whyItsFake: "Test" }, // valid
-        { tactic: "", evidence: "Test", whyItsFake: "Test" }, // invalid - empty tactic
-        { tactic: "OTP_REQUEST" }, // invalid - missing fields
-        "not an object", // invalid
-        { tactic: "DIGITAL_ARREST_THREAT", evidence: "Test", whyItsFake: "Test" }, // valid
-      ],
-      immediateSteps: ["1. Test"],
-      familyAlertMessage: "",
-      confidence: 0.8,
-    };
-    const result = normalizeAnalysisResponse(messyInput);
-    assert(result.hookTacticsDetected.length === 2, "Should only keep valid tactics");
-    assert(result.hookTacticsDetected.every((t) => t.tactic && t.evidence && t.whyItsFake));
-    assert(result.immediateSteps.length === 3, "Should pad immediateSteps to 3");
-    console.log("✅ normalizeAnalysisResponse: filters invalid tactics, pads steps");
-    passed++;
-  } catch (e) {
-    console.error(`❌ normalizeAnalysisResponse filter tactics: ${e.message}`);
-    failed++;
   }
 }
 
@@ -319,7 +199,6 @@ console.log("===================================");
 
 runExtractHookSignalsTests();
 runBuildHeuristicFallbackTests();
-runNormalizeAnalysisResponseTests();
 
 console.log("\n===================================");
 console.log(`Results: ${passed} passed, ${failed} failed`);

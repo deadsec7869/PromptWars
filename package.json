@@ -2,6 +2,7 @@
   "name": "fraud-shield",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -10,13 +11,9 @@
     "test:backend": "node scripts/test-backend.mjs"
   },
   "dependencies": {
-    "@google/genai": "^1.1.0",
-    "@types/three": "^0.187.0",
-    "lucide-react": "^0.468.0",
     "next": "15.1.0",
     "react": "19.0.0",
-    "react-dom": "19.0.0",
-    "three": "^0.187.0"
+    "react-dom": "19.0.0"
   },
   "devDependencies": {
     "@types/node": "22.10.1",

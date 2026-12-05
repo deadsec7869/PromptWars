@@ -2,12 +2,12 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Fraud Shield - AI-Powered Scam Detection for India",
+  title: "Fraud Shield — Stage 02: The Hook",
   description: "Instantly analyze suspicious messages, screenshots, and voice notes for fraud. Powered by Gemini 2.5 Flash. Includes Indian cybercrime reporting (1930, Chakshu).",
   keywords: ["fraud detection", "scam detection", "cybersecurity", "India", "UPI fraud", "OTP scam", "Gemini AI"],
   authors: [{ name: "PromptWars x Quad Hackathon" }],
   openGraph: {
-    title: "Fraud Shield - AI-Powered Scam Detection",
+    title: "Fraud Shield — Stage 02: The Hook",
     description: "Analyze suspicious messages, screenshots, and voice notes instantly. Built for Indian users.",
     type: "website",
     locale: "en_IN",
@@ -21,7 +21,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#2563eb",
+  themeColor: "#111111",
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
@@ -39,7 +39,7 @@ export default function RootLayout({
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
       </head>
-      <body className="min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 antialiased">
+      <body className="min-h-screen bg-[var(--canvas)] text-[var(--ink)] antialiased">
         {children}
       </body>
     </html>

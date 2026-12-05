@@ -3,21 +3,20 @@
 /**
  * Fraud Shield - Main Page Component (Stage 02: The Hook)
  *
- * 3D Spatial UI with Three.js Shield Scene and frosted-glass cards.
+ * Minimal off-white / grey / black UI for fraud detection.
  * Single-page responsive UI for "Digital Arrest", Fake Police/CBI,
  * and High-Pressure Coercion scam detection.
  * Designed for scared, rushed, non-tech-savvy Indian users.
  */
 
 import { useState, useCallback, useRef, useEffect, Suspense } from "react";
-import dynamic from "next/dynamic";
 import {
   Shield,
   AlertTriangle,
   CheckCircle,
   XCircle,
   FileText,
-  Image,
+  ImageIcon as Image,
   Mic,
   Loader2,
   Send,
@@ -25,49 +24,33 @@ import {
   Copy,
   ExternalLink,
   AlertCircle,
-  Star,
-  Zap,
   Phone,
   MessageSquare,
   ChevronLeft,
-} from "lucide-react";
-import { SAMPLES, SamplePayload, sampleDisplayInfo } from "@/lib/samples";
+  ChevronRight,
+} from "@/lib/icons";
+import { SAMPLES, SamplePayload } from "@/lib/samples";
 import { compressImage, CompressedImage, isSupportedImage, formatFileSize } from "@/lib/compressImage";
 
 // ============================================================================
-// DYNAMIC IMPORTS FOR 3D COMPONENTS (SSR disabled)
-// ============================================================================
-
-const ShieldScene3D = dynamic(() => import("@/components/ShieldScene3D"), {
-  ssr: false,
-  loading: () => <div className="fixed inset-0 -z-10" aria-hidden="true" />,
-});
-
-const TiltGlassCard = dynamic(() => import("@/components/TiltGlassCard"), {
-  ssr: false,
-  loading: () => (
-    <div className="glass-card p-5 animate-pulse" style={{ minHeight: "120px" }} />
-  ),
-});
-
-// ============================================================================
-// TYPES - Stage 02 Hook Response Schema
+// TYPES - Stage 02 Hook Response Schema (flat JSON as specified)
 // ============================================================================
 
 interface HookTactic {
   tactic: string;
   evidence: string;
-  whyItsFake: string;
+  explanation: string;
 }
 
 interface AnalysisResult {
   verdict: "SCAM_HOOK" | "SUSPICIOUS" | "SAFE";
   riskScore: number;
   headline: string;
+  summary: string;
   hookTacticsDetected: HookTactic[];
   immediateSteps: string[];
   familyAlertMessage: string;
-  confidence: number;
+  source: "gemini" | "heuristic";
 }
 
 type InputMode = "text" | "image" | "audio";
@@ -76,56 +59,43 @@ type InputMode = "text" | "image" | "audio";
 // COMPONENTS
 // ============================================================================
 
-function SampleCard({ sample, onClick }: { sample: SamplePayload; onClick: () => void }) {
-  const info = sampleDisplayInfo[sample.id as keyof typeof sampleDisplayInfo];
+function DemoChip({ sample, onClick }: { sample: SamplePayload; onClick: () => void }) {
   const isFraud = sample.category === "fraud";
 
   return (
-    <TiltGlassCard
-      intensity={0.4}
-      borderIntensity={0.5}
+    <button
       onClick={onClick}
+      className={`group flex items-center gap-3 px-4 py-3 rounded-xl border transition-all duration-150 ${
+        isFraud
+          ? "border-[var(--scam)]/30 bg-[var(--scam)]/5 hover:bg-[var(--scam)]/10"
+          : "border-[var(--safe)]/30 bg-[var(--safe)]/5 hover:bg-[var(--safe)]/10"
+      }`}
       aria-label={`Try sample: ${sample.title}`}
-      className={`p-5 ${isFraud ? "border-red-500/30" : "border-emerald-500/30"} group`}
     >
-      <div className="flex items-start gap-4">
-        <div className={`p-3 rounded-xl flex-shrink-0 ${isFraud ? "bg-red-500/20" : "bg-emerald-500/20"}`}>
-          <span className="text-2xl" aria-hidden="true">{info.icon}</span>
-        </div>
-        <div className="flex-1 min-w-0 text-left">
-          <div className="flex items-center gap-2 mb-1">
-            <h3 className="font-semibold text-slate-100">{sample.title}</h3>
-            <span className={`px-2 py-0.5 text-xs font-medium rounded-full ${isFraud ? "bg-red-500/30 text-red-300" : "bg-emerald-500/30 text-emerald-300"}`}>
-              {info.badge}
-            </span>
-          </div>
-          <p className="text-sm text-slate-400 line-clamp-2">{sample.description}</p>
-        </div>
-        <Zap className="w-5 h-5 text-slate-500 group-hover:text-cyan-400 transition-colors" />
-      </div>
-    </TiltGlassCard>
+      <span className="text-lg" aria-hidden="true">{isFraud ? "⚠" : "✓"}</span>
+      <span className="font-medium text-sm text-[var(--ink)]">{sample.title}</span>
+      <ChevronRight className="w-4 h-4 text-[var(--muted)] group-hover:text-[var(--ink)] transition-colors ml-auto" />
+    </button>
   );
 }
 
 function InputTabs({ activeMode, onChange }: { activeMode: InputMode; onChange: (mode: InputMode) => void }) {
   const tabs: Array<{ id: InputMode; label: string; icon: React.ReactNode }> = [
-    { id: "text", label: "Text/Chat", icon: <FileText className="w-4 h-4" /> },
+    { id: "text", label: "Text / Link", icon: <FileText className="w-4 h-4" /> },
     { id: "image", label: "Screenshot", icon: <Image className="w-4 h-4" /> },
     { id: "audio", label: "Voice Note", icon: <Mic className="w-4 h-4" /> },
   ];
 
   return (
-    <div className="flex gap-1 p-1 bg-slate-900/50 rounded-xl border border-slate-700/50">
+    <div className="flex gap-1 p-1 rounded-xl" style={{ background: "var(--surface)" }} role="tablist" aria-label="Input mode">
       {tabs.map((tab) => (
         <button
           key={tab.id}
           onClick={() => onChange(tab.id)}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
-            activeMode === tab.id
-              ? "bg-slate-800/80 text-cyan-400 shadow-lg"
-              : "text-slate-400 hover:text-slate-100"
-          }`}
+          role="tab"
           aria-selected={activeMode === tab.id}
+          className={`tab-btn`}
+          disabled={false}
         >
           {tab.icon}
           <span>{tab.label}</span>
@@ -154,7 +124,8 @@ function TextInput({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
             onSubmit();
           }
         }}
@@ -165,7 +136,7 @@ function TextInput({
         aria-label="Paste suspicious message, WhatsApp forward, SMS, email, URL, or describe a call..."
       />
       <div className="flex items-center justify-between">
-        <span className="text-xs text-slate-500">
+        <span className="text-xs text-[var(--muted)]">
           {value.length} / 50,000 characters
         </span>
         <button
@@ -174,7 +145,7 @@ function TextInput({
           className="btn-primary flex items-center gap-2"
         >
           <Send className="w-4 h-4" />
-          Analyze
+          Analyze Now
         </button>
       </div>
     </div>
@@ -212,7 +183,7 @@ function ImageInput({
   if (compressedImage) {
     return (
       <div className="space-y-3">
-        <div className="relative aspect-video rounded-xl overflow-hidden glass-card border-slate-700/50">
+        <div className="relative aspect-video rounded-xl overflow-hidden border" style={{ borderColor: "var(--border)" }}>
           <img
             src={`data:image/jpeg;base64,${compressedImage.base64}`}
             alt="Compressed preview"
@@ -222,21 +193,22 @@ function ImageInput({
             <button
               onClick={onRemove}
               disabled={disabled}
-              className="p-3 glass-card rounded-full hover:bg-white/10 transition-colors disabled:opacity-50"
+              className="p-3 rounded-full hover:bg-white/10 transition-colors disabled:opacity-50"
               aria-label="Remove image"
+              style={{ background: "rgba(255,255,255,0.1)", backdropFilter: "blur(8px)" }}
             >
-              <Trash2 className="w-5 h-5 text-red-400" />
+              <Trash2 className="w-5 h-5 text-white" />
             </button>
           </div>
         </div>
-        <div className="flex items-center justify-between text-sm text-slate-400">
+        <div className="flex items-center justify-between text-sm text-[var(--muted)]">
           <span>
             {formatFileSize(compressedImage.originalSize)} → {formatFileSize(compressedImage.compressedSize)} ({compressedImage.width}×{compressedImage.height})
           </span>
           <button
             onClick={handleClick}
             disabled={disabled}
-            className="text-cyan-400 hover:underline text-sm font-medium"
+            className="btn-ghost text-sm"
           >
             Change image
           </button>
@@ -259,7 +231,7 @@ function ImageInput({
       <button
         onClick={handleClick}
         disabled={disabled}
-        className="w-full aspect-video border-2 border-dashed border-slate-700/50 rounded-xl glass-card flex flex-col items-center justify-center gap-3 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+        className="drop-zone"
         aria-label="Upload screenshot for analysis"
       >
         <Image className="w-12 h-12" />
@@ -318,21 +290,21 @@ function AudioInput({
   if (audioFile && audioPreview) {
     return (
       <div className="space-y-3">
-        <div className="glass-card p-4 border-slate-700/50">
+        <div className="card p-4">
           <div className="flex items-center gap-4">
-            <div className="p-3 bg-cyan-500/10 rounded-xl">
-              <Mic className="w-6 h-6 text-cyan-400" />
+            <div className="p-3 rounded-xl" style={{ background: "var(--surface)" }}>
+              <Mic className="w-6 h-6" style={{ color: "var(--ink)" }} />
             </div>
             <div className="flex-1 min-w-0">
-              <p className="font-medium text-slate-100 truncate">{audioFile.name}</p>
-              <p className="text-sm text-slate-500">
+              <p className="font-medium truncate">{audioFile.name}</p>
+              <p className="text-sm text-[var(--muted)]">
                 {formatFileSize(audioFile.size)} • {audioFile.type}
               </p>
             </div>
             <button
               onClick={onRemove}
               disabled={disabled}
-              className="p-2 text-slate-500 hover:text-red-400 transition-colors disabled:opacity-50"
+              className="p-2 text-[var(--muted)] hover:text-[var(--scam)] transition-colors disabled:opacity-50"
               aria-label="Remove audio"
             >
               <Trash2 className="w-5 h-5" />
@@ -343,7 +315,7 @@ function AudioInput({
         <button
           onClick={handleClick}
           disabled={disabled}
-          className="text-cyan-400 hover:underline text-sm font-medium"
+          className="btn-ghost text-sm"
         >
           Change audio
         </button>
@@ -365,7 +337,7 @@ function AudioInput({
       <button
         onClick={handleClick}
         disabled={disabled}
-        className="w-full py-8 border-2 border-dashed border-slate-700/50 rounded-xl glass-card flex flex-col items-center justify-center gap-3 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+        className="drop-zone py-12"
         aria-label="Upload voice note for analysis"
       >
         <Mic className="w-12 h-12" />
@@ -387,42 +359,35 @@ function AudioInput({
   );
 }
 
-function HookTacticCard({ tactic, index }: { tactic: HookTactic; index: number }) {
+function TacticRow({ tactic, index }: { tactic: HookTactic; index: number }) {
   return (
-    <TiltGlassCard
-      intensity={0.3}
-      borderIntensity={0.4}
-      className="hook-tactic-card p-4 stagger-{index + 1}"
-      key={index}
-    >
+    <div className="tactic-row animate-fade-in-up stagger-{index + 1}" style={{ animationDelay: `${(index + 1) * 40}ms` }}>
       <div className="flex items-start gap-3">
-        <div className="flex-shrink-0 w-8 h-8 rounded-lg bg-red-500/20 flex items-center justify-center">
-          <AlertTriangle className="w-4 h-4 text-red-400" />
-        </div>
+        <AlertTriangle className="w-5 h-5 flex-shrink-0 mt-0.5" style={{ color: "var(--scam)" }} />
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-1 flex-wrap">
-            <span className="font-medium text-slate-100">{tactic.tactic.replace(/_/g, " ")}</span>
-            <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-red-500/30 text-red-300">
+          <div className="flex items-center gap-2 mb-2 flex-wrap">
+            <span className="font-medium text-sm">{tactic.tactic.replace(/_/g, " ")}</span>
+            <span className="px-2 py-0.5 text-xs font-medium rounded-full" style={{ background: "var(--scam)", color: "white" }}>
               HOOK TACTIC
             </span>
           </div>
-          <p className="text-sm text-slate-300 mb-2">Evidence: <span className="font-mono bg-slate-900/50 px-1.5 py-0.5 rounded text-red-300">"{tactic.evidence}"</span></p>
-          <p className="text-sm text-slate-400 bg-slate-900/30 p-3 rounded-lg border border-slate-700/50">
-            Why it's fake: {tactic.whyItsFake}
+          <p className="text-sm text-[var(--muted)] mb-2">Evidence: <span className="font-mono px-1.5 py-0.5 rounded" style={{ background: "var(--surface)", color: "var(--scam)" }}>"{tactic.evidence}"</span></p>
+          <p className="text-sm text-[var(--ink)]" style={{ background: "var(--surface)", padding: "12px", borderRadius: "8px", border: "1px solid var(--border)" }}>
+            {tactic.explanation}
           </p>
         </div>
       </div>
-    </TiltGlassCard>
+    </div>
   );
 }
 
-function ActionStep({ step, index }: { step: string; index: number }) {
+function StepRow({ step, index }: { step: string; index: number }) {
   return (
-    <div className="action-step-card glass-card stagger-{index + 1}" key={index}>
-      <span className="flex-shrink-0 w-8 h-8 rounded-full bg-cyan-500/20 text-cyan-400 flex items-center justify-center text-lg font-bold">
+    <div className="step-row animate-fade-in-up" style={{ animationDelay: `${(index + 1) * 40}ms` }}>
+      <span className="flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-lg font-bold" style={{ background: "var(--ink)", color: "var(--canvas)" }}>
         {index + 1}
       </span>
-      <p className="text-slate-100 text-base">{step}</p>
+      <p className="text-base text-[var(--ink)]">{step}</p>
     </div>
   );
 }
@@ -431,25 +396,25 @@ function FamilyAlertCard({ message, onCopy, copied }: { message: string; onCopy:
   if (!message) return null;
 
   return (
-    <div className="family-alert-card stagger-1" key="family-alert">
+    <div className="card-strong p-5 animate-fade-in-up" style={{ animationDelay: "40ms", borderColor: "var(--ink)" }}>
       <div className="flex items-start gap-3 mb-4">
-        <MessageSquare className="w-6 h-6 text-cyan-400 flex-shrink-0 mt-0.5" />
+        <MessageSquare className="w-6 h-6 flex-shrink-0 mt-0.5" style={{ color: "var(--ink)" }} />
         <div>
-          <h4 className="font-semibold text-slate-100">Break the Isolation — Send to Family</h4>
-          <p className="text-sm text-slate-400">
+          <h4 className="font-semibold">Break the Isolation — Send to Family</h4>
+          <p className="text-sm text-[var(--muted)]">
             Scammers demand secrecy. Sending this to a trusted person breaks their control.
           </p>
         </div>
       </div>
-      <div className="glass-card p-4 rounded-xl mb-3 border-cyan-500/30">
-        <p className="text-slate-100 text-base font-medium whitespace-pre-wrap">{message}</p>
+      <div className="p-4 mb-3 rounded-xl" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+        <p className="text-base font-medium whitespace-pre-wrap">{message}</p>
       </div>
       <button
         onClick={onCopy}
-        className="w-full px-6 py-3 bg-cyan-500 text-slate-950 rounded-xl font-medium hover:bg-cyan-400 transition-colors flex items-center justify-center gap-2"
+        className="w-full px-6 py-3 btn-primary flex items-center justify-center gap-2"
       >
         <Copy className="w-4 h-4" />
-        {copied ? "Copied!" : "Copy Alert to Send to Family"}
+        {copied ? "Copied ✓" : "Copy Family Alert"}
       </button>
     </div>
   );
@@ -457,12 +422,12 @@ function FamilyAlertCard({ message, onCopy, copied }: { message: string; onCopy:
 
 function ReportingCard() {
   return (
-    <div className="reporting-card stagger-1" key="reporting">
+    <div className="card p-5 animate-fade-in-up" style={{ animationDelay: "80ms" }}>
       <div className="flex items-start gap-3 mb-4">
-        <AlertTriangle className="w-6 h-6 text-red-400 flex-shrink-0 mt-0.5" />
+        <AlertTriangle className="w-6 h-6 flex-shrink-0 mt-0.5" style={{ color: "var(--scam)" }} />
         <div>
-          <h4 className="font-semibold text-slate-100">Report This Scam</h4>
-          <p className="text-sm text-slate-400">
+          <h4 className="font-semibold">Report This Scam</h4>
+          <p className="text-sm text-[var(--muted)]">
             Help protect others by reporting to Indian authorities
           </p>
         </div>
@@ -470,24 +435,24 @@ function ReportingCard() {
       <div className="space-y-3">
         <a
           href="tel:1930"
-          className="flex items-center gap-3 px-4 py-3 glass-card rounded-xl border-slate-700/50 hover:border-cyan-500/50 transition-colors"
+          className="flex items-center gap-3 px-4 py-3 card rounded-xl hover:bg-[var(--surface)] transition-colors"
         >
-          <Phone className="w-5 h-5 text-cyan-400" />
+          <Phone className="w-5 h-5" style={{ color: "var(--ink)" }} />
           <div>
-            <p className="font-medium text-slate-100">Call National Cybercrime Helpline</p>
-            <p className="text-sm text-slate-400">1930 (24/7 toll-free)</p>
+            <p className="font-medium">Call National Cybercrime Helpline</p>
+            <p className="text-sm text-[var(--muted)]">1930 (24/7 toll-free)</p>
           </div>
         </a>
         <a
           href="https://sancharsaathi.gov.in/chakshu/"
           target="_blank"
           rel="noopener noreferrer"
-          className="flex items-center gap-3 px-4 py-3 glass-card rounded-xl border-slate-700/50 hover:border-cyan-500/50 transition-colors"
+          className="flex items-center gap-3 px-4 py-3 card rounded-xl hover:bg-[var(--surface)] transition-colors"
         >
-          <ExternalLink className="w-5 h-5 text-cyan-400" />
+          <ExternalLink className="w-5 h-5" style={{ color: "var(--ink)" }} />
           <div>
-            <p className="font-medium text-slate-100">Report on Chakshu Portal</p>
-            <p className="text-sm text-slate-400">sancharsaathi.gov.in/chakshu</p>
+            <p className="font-medium">Report on Chakshu Portal</p>
+            <p className="text-sm text-[var(--muted)]">sancharsaathi.gov.in/chakshu</p>
           </div>
         </a>
       </div>
@@ -505,92 +470,73 @@ function ResultsDashboard({ result, onNewAnalysis, onCopyFamilyAlert, copied }: 
   const isSuspicious = result.verdict === "SUSPICIOUS";
   const isSafe = result.verdict === "SAFE";
 
-  const verdictClasses = {
-    SCAM_HOOK: "verdict-scam-hook",
-    SUSPICIOUS: "verdict-suspicious",
-    SAFE: "verdict-safe",
-  };
-
-  const verdictLabels = {
-    SCAM_HOOK: "SCAM HOOK",
-    SUSPICIOUS: "SUSPICIOUS",
-    SAFE: "SAFE",
-  };
-
-  const verdictIcons = {
-    SCAM_HOOK: <XCircle className="w-6 h-6" />,
-    SUSPICIOUS: <AlertCircle className="w-6 h-6" />,
-    SAFE: <CheckCircle className="w-6 h-6" />,
-  };
-
-  const verdictColors = {
-    SCAM_HOOK: "text-red-400",
-    SUSPICIOUS: "text-amber-400",
-    SAFE: "text-emerald-400",
-  };
-
-  const verdictBg = {
-    SCAM_HOOK: "bg-red-500/10 border-red-500/30",
-    SUSPICIOUS: "bg-amber-500/10 border-amber-500/30",
-    SAFE: "bg-emerald-500/10 border-emerald-500/30",
-  };
+  const verdictDotClass = isScam ? "verdict-dot-scam" : isSuspicious ? "verdict-dot-suspicious" : "verdict-dot-safe";
+  const verdictPillClass = isScam ? "verdict-pill-scam" : isSuspicious ? "verdict-pill-suspicious" : "verdict-pill-safe";
+  const verdictLabel = isScam ? "SCAM HOOK" : isSuspicious ? "SUSPICIOUS" : "SAFE";
+  const riskBarFillClass = isScam ? "risk-bar-fill-scam" : isSuspicious ? "risk-bar-fill-suspicious" : "risk-bar-fill-safe";
 
   return (
-    <div className="space-y-6 animate-fade-in">
-      {/* Verdict Header - Impossible to misread */}
-      <div className={`glass-card-strong p-6 ${verdictBg[result.verdict]} stagger-1`}>
-        <div className="flex items-center gap-4">
-          <div className={`p-4 rounded-2xl ${verdictBg[result.verdict]}`}>
-            {verdictIcons[result.verdict]}
+    <div className="space-y-6 animate-fade-in-up">
+      {/* 01. Verdict & Score */}
+      <div className="card-strong p-6">
+        <div className="flex items-center gap-4 mb-4">
+          <div className={`verdict-dot ${verdictDotClass}`}>
+            <span className="sr-only">{verdictLabel}</span>
           </div>
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-3 flex-wrap mb-2">
-              <span className={verdictClasses[result.verdict]}>{verdictLabels[result.verdict]}</span>
-              <span className={`text-lg font-medium ${verdictColors[result.verdict]}`}>{result.headline}</span>
+              <span className={verdictPillClass}>{verdictLabel}</span>
+              <span className="text-lg font-medium">{result.headline}</span>
             </div>
-            <p className="text-slate-400 text-sm">Risk Score: {result.riskScore}/100 • Confidence: {Math.round(result.confidence * 100)}%</p>
+            <p className="text-sm text-[var(--muted)]">Risk Score: {result.riskScore}/100 • Source: {result.source}</p>
           </div>
         </div>
+
+        <div className="risk-bar">
+          <div className={`risk-bar-fill ${riskBarFillClass}`} style={{ width: `${result.riskScore}%` }} />
+        </div>
+
+        <p className="mt-4 text-base text-[var(--ink)] leading-relaxed">{result.summary}</p>
       </div>
 
-      {/* Hook Tactics Detected */}
+      {/* 02. Why It Flagged (Hook Tactics) */}
       {result.hookTacticsDetected.length > 0 && (
-        <div className="space-y-4 stagger-2" key="tactics">
-          <h3 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-red-400" />
-            Hook Tactics Detected ({result.hookTacticsDetected.length})
+        <div className="space-y-3" key="tactics">
+          <h3 className="text-lg font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-5 h-5" style={{ color: "var(--scam)" }} />
+            Why It Flagged (Hook Tactics)
           </h3>
           <div className="space-y-3">
             {result.hookTacticsDetected.map((tactic, i) => (
-              <HookTacticCard key={i} tactic={tactic} index={i} />
+              <TacticRow key={i} tactic={tactic} index={i} />
             ))}
           </div>
         </div>
       )}
 
-      {/* Immediate Steps - Exactly 3 */}
-      <div className="space-y-4 stagger-3" key="steps">
-        <h3 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
-          <Zap className="w-5 h-5 text-cyan-400" />
+      {/* 03. What To Do Right Now */}
+      <div className="space-y-4" key="steps">
+        <h3 className="text-lg font-semibold flex items-center gap-2">
+          <Shield className="w-5 h-5" style={{ color: "var(--ink)" }} />
           What To Do Right Now
         </h3>
         <div className="space-y-2">
           {result.immediateSteps.map((step, i) => (
-            <ActionStep key={i} step={step} index={i} />
+            <StepRow key={i} step={step} index={i} />
           ))}
         </div>
       </div>
 
-      {/* Family Alert - One-click copy */}
+      {/* Family Alert */}
       <FamilyAlertCard message={result.familyAlertMessage} onCopy={onCopyFamilyAlert} copied={copied} />
 
-      {/* Reporting */}
+      {/* Reporting for SCAM_HOOK/SUSPICIOUS */}
       {(isScam || isSuspicious) && <ReportingCard key="reporting-card" />}
 
       {/* New Analysis Button */}
       <button
         onClick={onNewAnalysis}
-        className="w-full px-6 py-3 glass-card rounded-xl font-medium hover:bg-slate-800/50 transition-colors flex items-center justify-center gap-2 stagger-4"
+        className="w-full px-6 py-3 btn-secondary flex items-center justify-center gap-2"
       >
         <ChevronLeft className="w-4 h-4" />
         Analyze Another
@@ -601,26 +547,26 @@ function ResultsDashboard({ result, onNewAnalysis, onCopyFamilyAlert, copied }: 
 
 function LoadingState() {
   return (
-    <div className="space-y-6 animate-fade-in stagger-1">
+    <div className="space-y-6 animate-fade-in-up">
       <div className="flex items-center justify-center gap-4 p-8">
-        <Loader2 className="w-10 h-10 text-cyan-400 animate-spin" />
+        <Loader2 className="w-10 h-10 animate-spin" style={{ color: "var(--ink)" }} />
         <div>
-          <p className="text-lg font-medium text-slate-100">Analyzing for Hook scam tactics...</p>
-          <p className="text-sm text-slate-500">Checking for Digital Arrest, fake authority, coercion patterns</p>
+          <p className="text-lg font-medium">Analyzing for Hook scam tactics...</p>
+          <p className="text-sm text-[var(--muted)]">Checking for Digital Arrest, fake authority, coercion patterns</p>
         </div>
       </div>
       <div className="grid grid-cols-3 gap-4 text-center">
-        <div className="glass-card p-4">
-          <p className="text-2xl font-bold text-slate-100">—</p>
-          <p className="text-xs text-slate-500">Risk Score</p>
+        <div className="card p-4">
+          <p className="text-2xl font-bold">—</p>
+          <p className="text-xs text-[var(--muted)]">Risk Score</p>
         </div>
-        <div className="glass-card p-4">
-          <p className="text-2xl font-bold text-slate-100">—</p>
-          <p className="text-xs text-slate-500">Verdict</p>
+        <div className="card p-4">
+          <p className="text-2xl font-bold">—</p>
+          <p className="text-xs text-[var(--muted)]">Verdict</p>
         </div>
-        <div className="glass-card p-4">
-          <p className="text-2xl font-bold text-slate-100">—</p>
-          <p className="text-xs text-slate-500">Confidence</p>
+        <div className="card p-4">
+          <p className="text-2xl font-bold">—</p>
+          <p className="text-xs text-[var(--muted)]">Source</p>
         </div>
       </div>
     </div>
@@ -629,13 +575,13 @@ function LoadingState() {
 
 function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="space-y-4 animate-fade-in stagger-1">
-      <div className="glass-card-strong p-6 bg-red-500/10 border-red-500/30">
+    <div className="space-y-4 animate-fade-in-up">
+      <div className="card-strong p-6" style={{ borderColor: "var(--scam)", background: "#FFF5F5" }}>
         <div className="flex items-center gap-3">
-          <AlertCircle className="w-6 h-6 text-red-400" />
+          <AlertCircle className="w-6 h-6" style={{ color: "var(--scam)" }} />
           <div>
-            <h3 className="font-semibold text-red-300">Analysis Failed</h3>
-            <p className="text-sm text-red-400">{message}</p>
+            <h3 className="font-semibold" style={{ color: "var(--scam)" }}>Analysis Failed</h3>
+            <p className="text-sm text-[var(--muted)]">{message}</p>
           </div>
         </div>
       </div>
@@ -651,10 +597,10 @@ function ErrorState({ message, onRetry }: { message: string; onRetry: () => void
 
 function ReadyState() {
   return (
-    <div className="text-center py-16 glass-card stagger-1">
-      <Shield className="w-16 h-16 text-slate-600 mx-auto mb-4" />
-      <h3 className="text-lg font-medium text-slate-100 mb-2">Ready to Analyze</h3>
-      <p className="text-slate-500">
+    <div className="card text-center py-12 animate-fade-in-up">
+      <Shield className="w-16 h-16 mx-auto mb-4" style={{ color: "var(--muted)" }} />
+      <h3 className="text-lg font-medium mb-2">Ready to Analyze</h3>
+      <p className="text-[var(--muted)]">
         Select a demo above or paste your own suspicious content to get started
       </p>
     </div>
@@ -676,18 +622,6 @@ export default function HomePage() {
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [shieldStatus, setShieldStatus] = useState<"idle" | "analyzing" | "SCAM_HOOK" | "SUSPICIOUS" | "SAFE">("idle");
-
-  // Sync shield status with analysis state
-  useEffect(() => {
-    if (isLoading) {
-      setShieldStatus("analyzing");
-    } else if (result) {
-      setShieldStatus(result.verdict);
-    } else {
-      setShieldStatus("idle");
-    }
-  }, [isLoading, result]);
 
   // Handle image compression
   const handleImageSelect = useCallback(async (file: File) => {
@@ -756,20 +690,30 @@ export default function HomePage() {
       const data = await response.json();
 
       if (!response.ok) {
-        // Display server's error message instead of generic string
         const serverMessage = data?.message || data?.error || "Analysis failed";
         throw new Error(serverMessage);
       }
 
-      // Safe parsing with optional chaining and defaults
+      // Map API response to flat JSON shape expected by UI
+      const verdict = data.verdict as "SCAM_HOOK" | "SUSPICIOUS" | "SAFE";
+      const tactics = Array.isArray(data.hookTacticsDetected) ? data.hookTacticsDetected : [];
+
       setResult({
-        verdict: data?.verdict ?? "SAFE",
-        riskScore: data?.riskScore ?? 0,
-        headline: data?.headline ?? "Analysis complete",
-        hookTacticsDetected: Array.isArray(data?.hookTacticsDetected) ? data.hookTacticsDetected : [],
-        immediateSteps: Array.isArray(data?.immediateSteps) ? data.immediateSteps : [],
-        familyAlertMessage: data?.familyAlertMessage ?? "",
-        confidence: data?.confidence ?? 0.5,
+        verdict,
+        riskScore: typeof data.riskScore === "number" ? data.riskScore : 0,
+        headline: data.headline || "Analysis complete",
+        summary: data.summary || "",
+        hookTacticsDetected: tactics.map((t: unknown) => {
+          const tt = t as Record<string, unknown>;
+          return {
+            tactic: (tt.tactic as string) || "UNKNOWN",
+            evidence: (tt.evidence as string) || "",
+            explanation: (tt.whyItsFake as string) || (tt.explanation as string) || "",
+          };
+        }),
+        immediateSteps: Array.isArray(data.immediateSteps) ? data.immediateSteps : [],
+        familyAlertMessage: data.familyAlertMessage || "",
+        source: data.source || "gemini",
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error occurred");
@@ -820,78 +764,75 @@ export default function HomePage() {
   }, [audioPreview]);
 
   return (
-    <div className="min-h-screen relative bg-slate-950 text-slate-100 overflow-x-hidden">
-      {/* 3D Shield Scene - Full viewport background */}
-      <ShieldScene3D status={shieldStatus} />
-
-      {/* Subtle vignette overlay for text contrast */}
-      <div className="fixed inset-0 -z-10 bg-gradient-to-b from-slate-950/80 via-transparent to-slate-950/60" aria-hidden="true" />
-
-      {/* Hero Section - Stage 02 Focus */}
-      <header className="relative z-10 px-4 sm:px-6 lg:px-8 py-16 sm:py-24 lg:py-32">
-        <div className="max-w-7xl mx-auto">
-          <div className="max-w-3xl stagger-1">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full glass-card border-cyan-500/30 mb-6 stagger-2">
-              <Shield className="w-4 h-4 text-cyan-400" />
-              <span className="text-sm font-medium text-slate-200">PromptWars x Quad Hackathon</span>
+    <div className="min-h-screen" style={{ background: "var(--canvas)" }}>
+      {/* Top Bar */}
+      <header className="border-b sticky top-0 z-50" style={{ borderColor: "var(--border)", background: "rgba(247,247,245,0.9)", backdropFilter: "blur(8px)" }}>
+        <div className="container-main py-4">
+          <div className="flex items-center justify-between gap-4 flex-wrap">
+            <div className="flex items-center gap-3">
+              <Shield className="w-6 h-6" style={{ color: "var(--ink)" }} />
+              <span className="font-semibold text-base">Fraud Shield</span>
+              <span className="text-xs text-[var(--muted)]">— Stage 02: The Hook</span>
             </div>
-            <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-tight mb-4 stagger-3">
-              Fraud Shield
-            </h1>
-            <p className="text-xl sm:text-2xl text-cyan-300 mb-4 max-w-2xl leading-relaxed stagger-4">
-              Stage 02: The Hook — Digital Arrest &amp; Coercion Shield
-            </p>
-            <p className="text-lg text-slate-300 mb-8 max-w-2xl stagger-5">
-              Scared? Rushed? Pressured by "CBI", "Police", or "Customs"? Paste the message, screenshot, or audio. Get calm, clear steps in seconds.
-            </p>
-            <div className="flex flex-wrap items-center gap-3 stagger-6">
-              <span className="px-4 py-2 glass-card border-cyan-500/30 text-sm font-medium">
-                <Star className="w-4 h-4 inline mr-1 text-cyan-400" /> Multimodal: Text + Screenshot + Voice
-              </span>
-              <span className="px-4 py-2 glass-card border-emerald-500/30 text-sm font-medium">
-                <Shield className="w-4 h-4 inline mr-1 text-emerald-400" /> 1930 &amp; Chakshu Ready
-              </span>
-              <span className="px-4 py-2 glass-card border-cyan-500/30 text-sm font-medium">
-                <MessageSquare className="w-4 h-4 inline mr-1 text-cyan-400" /> One-Copy Family Alert
-              </span>
-            </div>
+            <a
+              href="tel:1930"
+              className="btn-ghost text-sm whitespace-nowrap"
+            >
+              <Phone className="w-4 h-4" />
+              Call 1930
+            </a>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16 lg:pb-24">
-        {/* Sample Cards - Prominent above fold */}
-        <section className="mb-12" aria-labelledby="samples-heading">
-          <div className="flex items-center justify-between mb-6 stagger-1">
-            <h2 id="samples-heading" className="text-2xl font-bold text-slate-100">
-              Try Instant Demos
-            </h2>
-            <p className="text-sm text-slate-500">One-click test cases for judges</p>
+      <main className="container-main py-8 sm:py-12">
+        {/* Demo Chips */}
+        <section className="mb-8" aria-labelledby="samples-heading">
+          <div className="flex items-center justify-between mb-4">
+            <h2 id="samples-heading" className="text-xl font-semibold">Try Instant Demos</h2>
+            <p className="text-sm text-[var(--muted)]">One-click test cases</p>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 stagger-2">
-            {SAMPLES.map((sample, index) => (
-              <SampleCard
+          <div className="flex flex-col sm:flex-row gap-3">
+            {SAMPLES.map((sample) => (
+              <DemoChip
                 key={sample.id}
                 sample={sample}
                 onClick={() => handleSampleClick(sample)}
               />
             ))}
+            {/* Check if arrest notice image exists for 4th chip */}
+            <DemoChip
+              sample={{
+                id: "arrest-notice-image",
+                title: "Arrest Notice Image",
+                description: "Upload the fake arrest notice screenshot to analyze visual evidence",
+                category: "fraud",
+                riskLevel: "SCAM_HOOK",
+                input: {},
+                expectedOutput: { verdict: "SCAM_HOOK", minRiskScore: 80, maxRiskScore: 100, keyHookTactics: [] },
+              }}
+              onClick={() => {
+                setInputMode("image");
+                setResult(null);
+                setError(null);
+                setCopied(false);
+                document.getElementById("input-area")?.scrollIntoView({ behavior: "smooth" });
+              }}
+            />
           </div>
         </section>
 
         {/* Input Area */}
-        <section id="input-area" className="mb-12" aria-labelledby="input-heading">
-          <h2 id="input-heading" className="text-2xl font-bold text-slate-100 mb-6 stagger-1">
-            Analyze Suspicious Content
-          </h2>
+        <section id="input-area" className="mb-8" aria-labelledby="input-heading">
+          <h2 id="input-heading" className="text-xl font-semibold mb-6">Analyze Suspicious Content</h2>
 
-          <div className="glass-card-strong p-6 sm:p-8 stagger-2">
+          <div className="card-strong p-5 sm:p-6">
             {/* Input Tabs */}
             <InputTabs activeMode={inputMode} onChange={setInputMode} />
 
             {/* Input Content */}
-            <div className="mt-6" role="region" aria-label={`${inputMode} input`}>
+            <div className="mt-5" role="region" aria-label={`${inputMode} input`}>
               {inputMode === "text" && (
                 <TextInput
                   value={textInput}
@@ -922,15 +863,43 @@ export default function HomePage() {
 
             {/* Error Display */}
             {error && (
-              <div className="mt-4 glass-card p-4 bg-red-500/10 border-red-500/30">
-                <p className="text-red-300 text-sm">{error}</p>
+              <div className="mt-4 p-4 rounded-xl" style={{ background: "#FFF5F5", border: "1px solid var(--scam)", color: "var(--scam)" }}>
+                <p className="text-sm">{error}</p>
               </div>
             )}
+
+            {/* Analyze Button (for non-text modes) */}
+            {(inputMode === "image" || inputMode === "audio") && (
+              <div className="mt-4">
+                <button
+                  onClick={handleSubmit}
+                  disabled={isLoading || (inputMode === "image" && !compressedImage) || (inputMode === "audio" && !audioFile)}
+                  className="w-full btn-primary flex items-center justify-center gap-2"
+                >
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Analyzing...
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      Analyze Now
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* Privacy line */}
+            <p className="mt-4 text-center text-xs text-[var(--muted)]">
+              No sign-up needed · Private check · Built for stressful moments
+            </p>
           </div>
         </section>
 
         {/* Results Area */}
-        <section aria-labelledby="results-heading" className="min-h-[300px]">
+        <section aria-labelledby="results-heading" className="min-h-[200px]">
           <h2 id="results-heading" className="sr-only">Analysis Results</h2>
 
           <Suspense fallback={<LoadingState />}>
@@ -949,12 +918,12 @@ export default function HomePage() {
       </main>
 
       {/* Footer */}
-      <footer className="relative z-10 py-8 px-4 border-t border-slate-800">
-        <div className="max-w-7xl mx-auto text-center text-sm text-slate-500 space-y-2">
+      <footer className="py-8 border-t" style={{ borderColor: "var(--border)" }}>
+        <div className="container-main text-center text-sm text-[var(--muted)] space-y-2">
           <p>Built for <strong>PromptWars x Quad Hackathon</strong> — Stage 02: The Hook Focus</p>
           <p>
             Not a substitute for official verification. Always confirm with your bank or official sources.
-            <a href="https://sancharsaathi.gov.in/chakshu/" target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:underline ml-1">
+            <a href="https://sancharsaathi.gov.in/chakshu/" target="_blank" rel="noopener noreferrer" className="text-[var(--ink)] hover:underline ml-1">
               Report fraud →
             </a>
           </p>
