@@ -8,6 +8,7 @@
  * - 25s AbortController timeout for Gemini call
  * - Primary model: gemini-2.5-flash, fallback model: gemini-2.0-flash
  * - Universal fail-safe: ALWAYS returns 200 with heuristic fallback on ANY error
+ * - Supports both application/json and multipart/form-data
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -76,12 +77,6 @@ interface AnalysisResponse {
   confidence: number;
 }
 
-interface ErrorResponse {
-  error: string;
-  message: string;
-  details?: string;
-}
-
 // ============================================================================
 // GEMINI CLIENT INITIALIZATION
 // ============================================================================
@@ -95,8 +90,15 @@ function getGeminiClient(): GoogleGenAI {
 }
 
 // ============================================================================
-// REQUEST VALIDATION (Hardened)
+// REQUEST PARSING & VALIDATION (Supports JSON + FormData)
 // ============================================================================
+
+function extractTextFromBody(body: unknown): string {
+  if (!body || typeof body !== "object") return "";
+  const record = body as Record<string, unknown>;
+  // Support multiple field names for text input
+  return (record.text ?? record.content ?? record.message ?? record.input ?? "") as string;
+}
 
 function validateRequest(body: unknown, contentLength?: number): AnalyzeRequest {
   if (!body || typeof body !== "object") {
@@ -109,7 +111,7 @@ function validateRequest(body: unknown, contentLength?: number): AnalyzeRequest 
   }
 
   const record = body as Record<string, unknown>;
-  const text = record.text;
+  const text = extractTextFromBody(body);
   const imageBase64 = record.imageBase64;
   const imageMimeType = record.imageMimeType;
   const audioBase64 = record.audioBase64;
@@ -121,10 +123,7 @@ function validateRequest(body: unknown, contentLength?: number): AnalyzeRequest 
   }
 
   // Validate text
-  if (text !== undefined && typeof text !== "string") {
-    throw new Error("Text must be a string");
-  }
-  if (typeof text === "string" && text.length > 50000) {
+  if (text && text.length > 50000) {
     throw new Error("Text input too long (max 50,000 characters)");
   }
 
@@ -151,7 +150,7 @@ function validateRequest(body: unknown, contentLength?: number): AnalyzeRequest 
   }
 
   return {
-    text: text as string | undefined,
+    text,
     imageBase64: imageBase64 as string | undefined,
     imageMimeType: imageMimeType as string | undefined,
     audioBase64: audioBase64 as string | undefined,
@@ -237,10 +236,10 @@ async function callGeminiWithFallback(
 }
 
 // ============================================================================
-// MAIN POST HANDLER - UNIVERSAL FAIL-SAFE
+// MAIN POST HANDLER - UNIVERSAL FAIL-SAFE (GUARANTEED 200)
 // ============================================================================
 
-export async function POST(request: NextRequest): Promise<NextResponse<AnalysisResponse | ErrorResponse>> {
+export async function POST(request: NextRequest): Promise<NextResponse<AnalysisResponse>> {
   let inputText = ""; // Capture text input for heuristic fallback
 
   try {
@@ -249,8 +248,23 @@ export async function POST(request: NextRequest): Promise<NextResponse<AnalysisR
       ? parseInt(request.headers.get("content-length")!, 10)
       : undefined;
 
-    // Parse and validate request
-    const body = await request.json();
+    // Parse request body - support both JSON and FormData
+    const contentType = request.headers.get("content-type") || "";
+    let body: unknown;
+
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await request.formData();
+      const obj: Record<string, unknown> = {};
+      for (const [key, value] of formData.entries()) {
+        obj[key] = value;
+      }
+      body = obj;
+    } else {
+      // Default to JSON parsing
+      body = await request.json();
+    }
+
+    // Validate request
     const input = validateRequest(body, contentLength);
     inputText = input.text || "";
 
@@ -305,36 +319,33 @@ export async function POST(request: NextRequest): Promise<NextResponse<AnalysisR
     // ALWAYS return 200 with valid AnalysisResponse - NEVER 500
     return NextResponse.json(analysis);
   } catch (error) {
-    // This should theoretically never be reached due to universal fail-safe above,
-    // but kept as absolute last resort
-    console.error("[analyze] Unexpected error in POST handler:", error);
+    // OUTER CATCH: This should theoretically never be reached due to universal fail-safe above,
+    // but if it is, we STILL return 200 with heuristic fallback - NEVER 500 INTERNAL_ERROR
+    console.error("[analyze] caught error:", error);
 
-    // Even on validation/config errors, try to return heuristic fallback if we have text
+    // Always try to return heuristic fallback with whatever text we have
     try {
-      if (inputText) {
-        const fallbackAnalysis = buildHeuristicFallback(inputText);
-        fallbackAnalysis.headline = `[Fallback] ${fallbackAnalysis.headline}`;
-        fallbackAnalysis.confidence = Math.min(fallbackAnalysis.confidence, 0.5);
-        return NextResponse.json(fallbackAnalysis);
-      }
+      const fallbackText = inputText || "";
+      const fallbackAnalysis = buildHeuristicFallback(fallbackText);
+      fallbackAnalysis.headline = `[Fallback] ${fallbackAnalysis.headline}`;
+      fallbackAnalysis.confidence = Math.min(fallbackAnalysis.confidence, 0.5);
+      return NextResponse.json(fallbackAnalysis);
     } catch {
-      // Ignore fallback errors
+      // Absolute last resort - return safe default AnalysisResponse (matching frontend expectations)
+      return NextResponse.json({
+        verdict: "SAFE",
+        riskScore: 0,
+        headline: "Unable to analyze. Please try again.",
+        hookTacticsDetected: [],
+        immediateSteps: [
+          "1. Try again in a moment",
+          "2. If issue persists, contact support",
+          "3. For emergencies, call 1930",
+        ],
+        familyAlertMessage: "",
+        confidence: 0.1,
+      });
     }
-
-    // Absolute last resort - return safe default
-    return NextResponse.json({
-      verdict: "SAFE",
-      riskScore: 0,
-      headline: "Unable to analyze. Please try again.",
-      hookTacticsDetected: [],
-      immediateSteps: [
-        "1. Try again in a moment",
-        "2. If issue persists, contact support",
-        "3. For emergencies, call 1930",
-      ],
-      familyAlertMessage: "",
-      confidence: 0.1,
-    });
   }
 }
 
