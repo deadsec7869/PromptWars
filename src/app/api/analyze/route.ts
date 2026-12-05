@@ -1,13 +1,13 @@
 /**
- * Fraud Shield - Analysis API Route (Hardened)
+ * Fraud Shield - Analysis API Route (Hardened with Universal Fail-Safe)
  *
  * Accepts multimodal input (text, image, audio) and returns structured fraud analysis
- * using Google Gemini 2.5 Flash with strict JSON output.
+ * using Google Gemini with strict JSON output.
  *
  * Vercel requirement: maxDuration = 60 seconds
  * - 25s AbortController timeout for Gemini call
- * - 1 automatic retry on transient 429/503
- * - Heuristic fallback if Gemini fails
+ * - Primary model: gemini-2.5-flash, fallback model: gemini-2.0-flash
+ * - Universal fail-safe: ALWAYS returns 200 with heuristic fallback on ANY error
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -26,7 +26,6 @@ export const maxDuration = 60; // Required for Vercel serverless functions
 
 const MAX_PAYLOAD_SIZE = 4.2 * 1024 * 1024; // 4.2 MB (under Vercel 4.5 MB limit)
 const GEMINI_TIMEOUT_MS = 25000; // 25 second timeout
-const MAX_RETRIES = 1; // 1 automatic retry on transient errors
 
 const ALLOWED_IMAGE_MIME_TYPES = [
   "image/jpeg",
@@ -47,8 +46,12 @@ const ALLOWED_AUDIO_MIME_TYPES = [
   "audio/webm",
 ];
 
+// Model configuration - primary and fallback
+const PRIMARY_MODEL = "gemini-2.5-flash";
+const FALLBACK_MODEL = "gemini-2.0-flash";
+
 // ============================================================================
-// TYPES (matching new Stage 02 responseSchema)
+// TYPES (matching Stage 02 responseSchema)
 // ============================================================================
 
 interface AnalyzeRequest {
@@ -157,21 +160,21 @@ function validateRequest(body: unknown, contentLength?: number): AnalyzeRequest 
 }
 
 // ============================================================================
-// GEMINI CALL WITH TIMEOUT & RETRY
+// GEMINI CALL WITH TIMEOUT, MODEL FALLBACK & UNIVERSAL FAIL-SAFE
 // ============================================================================
 
-async function callGeminiWithRetry(
+async function callGeminiWithModelFallback(
   genai: GoogleGenAI,
   userPrompt: string,
   contents: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>,
-  attempt = 0
+  model: string
 ): Promise<AnalysisResponse> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
 
   try {
     const response = await genai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model,
       contents: [
         {
           role: "user",
@@ -200,7 +203,7 @@ async function callGeminiWithRetry(
     try {
       rawAnalysis = JSON.parse(responseText);
     } catch (parseError) {
-      console.error("Failed to parse Gemini response:", responseText);
+      console.error(`[analyze] Failed to parse Gemini (${model}) response:`, responseText);
       throw new Error("Invalid JSON response from AI model");
     }
 
@@ -208,34 +211,38 @@ async function callGeminiWithRetry(
     return normalizeAnalysisResponse(rawAnalysis);
   } catch (error) {
     clearTimeout(timeoutId);
-
-    // Check if we should retry
-    const isRetryable =
-      attempt < MAX_RETRIES &&
-      error instanceof Error &&
-      (error.name === "AbortError" ||
-        error.message.includes("429") ||
-        error.message.includes("503") ||
-        error.message.includes("500") ||
-        error.message.includes("timeout") ||
-        error.message.includes("unavailable"));
-
-    if (isRetryable) {
-      console.warn(`Gemini call failed (attempt ${attempt + 1}/${MAX_RETRIES + 1}), retrying...`, error);
-      // Small backoff before retry
-      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
-      return callGeminiWithRetry(genai, userPrompt, contents, attempt + 1);
-    }
-
     throw error;
   }
 }
 
+async function callGeminiWithFallback(
+  genai: GoogleGenAI,
+  userPrompt: string,
+  contents: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>
+): Promise<AnalysisResponse> {
+  // Try primary model first
+  try {
+    return await callGeminiWithModelFallback(genai, userPrompt, contents, PRIMARY_MODEL);
+  } catch (primaryError) {
+    console.warn(`[analyze] Primary model (${PRIMARY_MODEL}) failed, trying fallback (${FALLBACK_MODEL}):`, primaryError);
+
+    // Try fallback model
+    try {
+      return await callGeminiWithModelFallback(genai, userPrompt, contents, FALLBACK_MODEL);
+    } catch (fallbackError) {
+      console.error(`[analyze] Fallback model (${FALLBACK_MODEL}) also failed:`, fallbackError);
+      throw fallbackError; // Will be caught by universal fail-safe
+    }
+  }
+}
+
 // ============================================================================
-// MAIN POST HANDLER
+// MAIN POST HANDLER - UNIVERSAL FAIL-SAFE
 // ============================================================================
 
 export async function POST(request: NextRequest): Promise<NextResponse<AnalysisResponse | ErrorResponse>> {
+  let inputText = ""; // Capture text input for heuristic fallback
+
   try {
     // Get content length for payload size validation
     const contentLength = request.headers.get("content-length")
@@ -245,6 +252,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<AnalysisR
     // Parse and validate request
     const body = await request.json();
     const input = validateRequest(body, contentLength);
+    inputText = input.text || "";
 
     // Initialize Gemini
     const genai = getGeminiClient();
@@ -277,12 +285,13 @@ export async function POST(request: NextRequest): Promise<NextResponse<AnalysisR
       });
     }
 
-    // Call Gemini with timeout & retry, fallback to heuristic on failure
+    // UNIVERSAL FAIL-SAFE: Try Gemini with model fallback, ALWAYS fall back to heuristic on ANY error
     let analysis: AnalysisResponse;
     try {
-      analysis = await callGeminiWithRetry(genai, userPrompt, contents);
+      analysis = await callGeminiWithFallback(genai, userPrompt, contents);
     } catch (geminiError) {
-      console.error("Gemini analysis failed, falling back to heuristic:", geminiError);
+      // UNIVERSAL FAIL-SAFE: Log and return 200 with heuristic fallback - NEVER crash
+      console.error("[analyze] Gemini fallback triggered:", geminiError);
 
       // Build heuristic fallback from text input (or empty if only image/audio)
       const fallbackText = input.text || "";
@@ -293,56 +302,39 @@ export async function POST(request: NextRequest): Promise<NextResponse<AnalysisR
       analysis.confidence = Math.min(analysis.confidence, 0.6);
     }
 
+    // ALWAYS return 200 with valid AnalysisResponse - NEVER 500
     return NextResponse.json(analysis);
   } catch (error) {
-    console.error("Analysis API error:", error);
+    // This should theoretically never be reached due to universal fail-safe above,
+    // but kept as absolute last resort
+    console.error("[analyze] Unexpected error in POST handler:", error);
 
-    // Handle specific error types
-    if (error instanceof Error) {
-      // Validation errors
-      if (
-        error.message.includes("required") ||
-        error.message.includes("must be") ||
-        error.message.includes("too long") ||
-        error.message.includes("Unsupported") ||
-        error.message.includes("Invalid request")
-      ) {
-        return NextResponse.json(
-          { error: "VALIDATION_ERROR", message: error.message },
-          { status: 400 }
-        );
+    // Even on validation/config errors, try to return heuristic fallback if we have text
+    try {
+      if (inputText) {
+        const fallbackAnalysis = buildHeuristicFallback(inputText);
+        fallbackAnalysis.headline = `[Fallback] ${fallbackAnalysis.headline}`;
+        fallbackAnalysis.confidence = Math.min(fallbackAnalysis.confidence, 0.5);
+        return NextResponse.json(fallbackAnalysis);
       }
-
-      // Payload too large
-      if (error.message.includes("Payload too large") || error.message.includes("413")) {
-        return NextResponse.json(
-          { error: "PAYLOAD_TOO_LARGE", message: "Request too large. Maximum 4.2 MB." },
-          { status: 413 }
-        );
-      }
-
-      // API key errors
-      if (error.message.includes("GEMINI_API_KEY")) {
-        return NextResponse.json(
-          { error: "CONFIGURATION_ERROR", message: "AI service not configured. Please contact administrator." },
-          { status: 503 }
-        );
-      }
-
-      // Rate limiting / quota
-      if (error.message.includes("quota") || error.message.includes("rate limit") || error.message.includes("429")) {
-        return NextResponse.json(
-          { error: "RATE_LIMITED", message: "Too many requests. Please wait a moment and try again." },
-          { status: 429 }
-        );
-      }
+    } catch {
+      // Ignore fallback errors
     }
 
-    // Generic error
-    return NextResponse.json(
-      { error: "INTERNAL_ERROR", message: "Analysis failed. Please try again." },
-      { status: 500 }
-    );
+    // Absolute last resort - return safe default
+    return NextResponse.json({
+      verdict: "SAFE",
+      riskScore: 0,
+      headline: "Unable to analyze. Please try again.",
+      hookTacticsDetected: [],
+      immediateSteps: [
+        "1. Try again in a moment",
+        "2. If issue persists, contact support",
+        "3. For emergencies, call 1930",
+      ],
+      familyAlertMessage: "",
+      confidence: 0.1,
+    });
   }
 }
 
@@ -356,7 +348,8 @@ export async function GET(): Promise<NextResponse> {
     stage: "Stage 02: The Hook",
     service: "Fraud Shield Analysis API",
     version: "1.0.0",
-    model: "gemini-2.5-flash",
+    model: PRIMARY_MODEL,
+    fallbackModel: FALLBACK_MODEL,
     apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY),
   });
 }

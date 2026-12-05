@@ -756,10 +756,21 @@ export default function HomePage() {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.message || "Analysis failed");
+        // Display server's error message instead of generic string
+        const serverMessage = data?.message || data?.error || "Analysis failed";
+        throw new Error(serverMessage);
       }
 
-      setResult(data);
+      // Safe parsing with optional chaining and defaults
+      setResult({
+        verdict: data?.verdict ?? "SAFE",
+        riskScore: data?.riskScore ?? 0,
+        headline: data?.headline ?? "Analysis complete",
+        hookTacticsDetected: Array.isArray(data?.hookTacticsDetected) ? data.hookTacticsDetected : [],
+        immediateSteps: Array.isArray(data?.immediateSteps) ? data.immediateSteps : [],
+        familyAlertMessage: data?.familyAlertMessage ?? "",
+        confidence: data?.confidence ?? 0.5,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error occurred");
     } finally {

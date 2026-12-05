@@ -63,6 +63,22 @@ const KYC_THREAT_PATTERNS = [
   /\b(account|card)\b.{0,15}?(frozen|blocked|suspend|restricted)\b.{0,10}?(in|within)\s*\d+\s*(hour|minute|hr|min)/gi,
 ];
 
+// Job / Work-From-Home / Advance-Fee Scams
+const JOB_SCAM_PATTERNS = [
+  // High salary for low-skill work
+  /\b(earn|make|salary|income|₹?\s*\d{2,3},?\d{3})\s*(?:per\s*)?(?:month|weekly|daily)\b/gi,
+  // Work from home / data entry / form filling
+  /\b(work\s*from\s*home|data\s*entry|form\s*filling|typing|copy\s*paste|online\s*job)\b/gi,
+  // No experience / immediate joining
+  /\b(no\s*experience|immediate\s*joining|start\s*(today|now|immediately))\b/gi,
+  // Registration / training / security fee
+  /\b(registration\s*fee|training\s*fee|security\s*deposit|processing\s*fee|advance\s*payment)\b/gi,
+  // WhatsApp/Telegram contact for job
+  /\b(whatsapp|telegram)\s*(?:me|us|number|contact)\b/gi,
+  // "Limited slots" / "Hurry" / "Urgency"
+  /\b(limited\s*slots?|hurry|urgent|offer\s*ends|last\s*chance)\b/gi,
+];
+
 // Financial & Remote-Access Traps
 const FINANCIAL_TRAP_PATTERNS = [
   // UPI / payment for verification
@@ -144,6 +160,7 @@ export interface HookSignals {
   urgency: string[];
   legitimateIndicators: string[];
   kycThreats: string[];
+  jobScams: string[];
   riskFactors: number; // 0-10 raw count
   safetyFactors: number; // 0-10 raw count
 }
@@ -157,6 +174,7 @@ export function extractHookSignals(text: string): HookSignals {
   const urgency = findMatches(text, URGENCY_PATTERNS);
   const legitimateIndicators = findMatches(text, LEGITIMATE_SAFETY_PATTERNS);
   let kycThreats = findMatches(text, KYC_THREAT_PATTERNS);
+  const jobScams = findMatches(text, JOB_SCAM_PATTERNS);
 
   // Filter out legitimate KYC messages (future deadline + official toll-free + no urgency/threats)
   const hasFutureDeadline = /\b(?:by|until|before)\s+\d{1,2}[-/]\w{3}[-/]\d{2,4}\b/i.test(text);
@@ -182,7 +200,8 @@ export function extractHookSignals(text: string): HookSignals {
       isolationSecrecy.length * 2 +
       financialTraps.length * 2 +
       urgency.length * 1 +
-      kycThreats.length * 3  // KYC threats are high severity
+      kycThreats.length * 3 +  // KYC threats are high severity
+      jobScams.length * 3      // Job scams are high severity
   );
 
   const safetyFactors = Math.min(
@@ -198,6 +217,7 @@ export function extractHookSignals(text: string): HookSignals {
     urgency,
     legitimateIndicators,
     kycThreats,
+    jobScams,
     riskFactors: Math.round(riskFactors),
     safetyFactors: Math.round(safetyFactors),
   };
@@ -224,6 +244,7 @@ const TACTIC_WHY_FAKE: Record<string, string> = {
   OTP_REQUEST: "Legitimate organizations never ask for your OTP — sharing it gives scammers access to your accounts",
   APK_DOWNLOAD_REQUEST: "Downloading unknown APKs installs malware that steals your data and money",
   UPI_VERIFICATION_PAYMENT: "UPI payments for 'verification' or 'refundable deposit' are always scams",
+  JOB_WORK_FROM_HOME_SCAM: "Real employers never ask for registration/training fees — high pay for simple work is a classic advance-fee scam",
 };
 
 function mapSignalsToTactics(signals: HookSignals): HookTactic[] {
@@ -380,6 +401,15 @@ function mapSignalsToTactics(signals: HookSignals): HookTactic[] {
     });
   }
 
+  // Map job/work-from-home scams
+  if (signals.jobScams.length > 0) {
+    tactics.push({
+      tactic: "JOB_WORK_FROM_HOME_SCAM",
+      evidence: signals.jobScams.slice(0, 3).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.JOB_WORK_FROM_HOME_SCAM,
+    });
+  }
+
   return tactics;
 }
 
@@ -397,6 +427,7 @@ function computeHeuristicScore(signals: HookSignals, tactics: HookTactic[]): num
     "OTP_REQUEST",
     "THREAT_OF_ARREST_WARRANT",
     "DEMAND_FOR_MONEY_TO_CLEAR_NAME",
+    "JOB_WORK_FROM_HOME_SCAM",
   ];
 
   for (const tactic of tactics) {
@@ -434,6 +465,7 @@ function generateHeadline(verdict: Verdict, signals: HookSignals): string {
   switch (verdict) {
     case "SCAM_HOOK":
       if (signals.digitalArrest.length > 0) return "Hang up. Call family. This is fake.";
+      if (signals.jobScams.length > 0) return "Do not pay fees. Real jobs don't ask for money.";
       if (signals.financialTraps.some((m) => /upi|transfer|deposit/i.test(m))) return "Do not pay. Call 1930. Tell family.";
       if (signals.isolationSecrecy.length > 0) return "Break isolation. Call family now. Call 1930.";
       return "This is a scam. Call 1930. Tell family.";
@@ -471,6 +503,9 @@ function generateFamilyAlertMessage(verdict: Verdict, signals: HookSignals): str
   if (verdict === "SCAM_HOOK") {
     if (signals.digitalArrest.length > 0) {
       return "SCAM ALERT: Fake police/CBI video call claiming digital arrest. I'm safe. Do not panic. Call me.";
+    }
+    if (signals.jobScams.length > 0) {
+      return "SCAM ALERT: Fake job offer asking for registration fee. I'm safe. Do not pay. Call me.";
     }
     if (signals.financialTraps.some((m) => /upi|transfer|deposit/i.test(m))) {
       return "SCAM ALERT: Fake authority demanding money via UPI. I'm safe. Do not pay anything. Call me.";
@@ -573,6 +608,7 @@ export function normalizeAnalysisResponse(raw: unknown): AnalysisResponse {
       urgency: [],
       legitimateIndicators: [],
       kycThreats: [],
+      jobScams: [],
       riskFactors: 0,
       safetyFactors: 0,
     } as HookSignals);
@@ -615,6 +651,7 @@ export function normalizeAnalysisResponse(raw: unknown): AnalysisResponse {
       urgency: [],
       legitimateIndicators: [],
       kycThreats: [],
+      jobScams: [],
       riskFactors: 0,
       safetyFactors: 0,
     } as HookSignals);
