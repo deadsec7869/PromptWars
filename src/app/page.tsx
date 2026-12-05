@@ -1,13 +1,11 @@
 "use client";
 
 /**
- * Fraud Shield - Main Page Component
+ * Fraud Shield - Main Page Component (Stage 02: The Hook)
  *
- * Single-page responsive UI featuring:
- * - Hero header with value proposition
- * - 3 one-click "Try Sample" cards
- * - Multimodal input area (text, image, audio with client-side compression)
- * - Rich structured results dashboard
+ * Single-page responsive UI for "Digital Arrest", Fake Police/CBI,
+ * and High-Pressure Coercion scam detection.
+ * Designed for scared, rushed, non-tech-savvy Indian users.
  */
 
 import { useState, useCallback, useRef, useEffect } from "react";
@@ -16,7 +14,6 @@ import {
   AlertTriangle,
   CheckCircle,
   XCircle,
-  Info,
   FileText,
   Image,
   Mic,
@@ -28,31 +25,30 @@ import {
   AlertCircle,
   Star,
   Zap,
+  Phone,
+  MessageSquare,
+  ChevronLeft,
 } from "lucide-react";
 import { SAMPLES, SamplePayload, sampleDisplayInfo } from "@/lib/samples";
 import { compressImage, CompressedImage, isSupportedImage, formatFileSize } from "@/lib/compressImage";
 
 // ============================================================================
-// TYPES
+// TYPES - Updated for Stage 02 Hook Response Schema
 // ============================================================================
 
+interface HookTactic {
+  tactic: string;
+  evidence: string;
+  whyItsFake: string;
+}
+
 interface AnalysisResult {
+  verdict: "SCAM_HOOK" | "SUSPICIOUS" | "SAFE";
   riskScore: number;
-  verdict: "SAFE" | "SUSPICIOUS" | "HIGH_RISK" | "CRITICAL";
-  redFlags: Array<{
-    type: string;
-    description: string;
-    severity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
-    evidence: string;
-  }>;
-  explanation: string;
-  immediateActions: string[];
-  reportingInfo: {
-    showReporting: boolean;
-    cybercrimeHelpline: string;
-    chakshuPortal: string;
-    additionalInfo: string;
-  };
+  headline: string;
+  hookTacticsDetected: HookTactic[];
+  immediateSteps: string[];
+  familyAlertMessage: string;
   confidence: number;
 }
 
@@ -69,39 +65,32 @@ interface VerdictConfig {
 const VERDICT_CONFIG: Record<string, VerdictConfig> = {
   SAFE: {
     label: "SAFE",
-    color: "text-risk-safe",
+    color: "text-green-700 dark:text-green-300",
     bgColor: "bg-green-50 dark:bg-green-900/20",
-    borderColor: "border-risk-safe",
-    icon: <CheckCircle className="w-6 h-6 text-risk-safe" />,
+    borderColor: "border-green-300 dark:border-green-800",
+    icon: <CheckCircle className="w-6 h-6 text-green-600 dark:text-green-400" />,
   },
   SUSPICIOUS: {
     label: "SUSPICIOUS",
-    color: "text-risk-suspicious",
+    color: "text-yellow-700 dark:text-yellow-300",
     bgColor: "bg-yellow-50 dark:bg-yellow-900/20",
-    borderColor: "border-risk-suspicious",
-    icon: <Info className="w-6 h-6 text-risk-suspicious" />,
+    borderColor: "border-yellow-300 dark:border-yellow-800",
+    icon: <AlertCircle className="w-6 h-6 text-yellow-600 dark:text-yellow-400" />,
   },
-  HIGH_RISK: {
-    label: "HIGH RISK",
-    color: "text-risk-high",
-    bgColor: "bg-orange-50 dark:bg-orange-900/20",
-    borderColor: "border-risk-high",
-    icon: <AlertTriangle className="w-6 h-6 text-risk-high" />,
-  },
-  CRITICAL: {
-    label: "CRITICAL",
-    color: "text-risk-critical",
+  SCAM_HOOK: {
+    label: "SCAM HOOK",
+    color: "text-red-700 dark:text-red-300",
     bgColor: "bg-red-50 dark:bg-red-900/20",
-    borderColor: "border-risk-critical",
-    icon: <XCircle className="w-6 h-6 text-risk-critical" />,
+    borderColor: "border-red-300 dark:border-red-800",
+    icon: <XCircle className="w-6 h-6 text-red-600 dark:text-red-400" />,
   },
 };
 
-const SEVERITY_COLORS: Record<string, string> = {
-  CRITICAL: "bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-200 border-red-200 dark:border-red-800",
-  HIGH: "bg-orange-100 dark:bg-orange-900/30 text-orange-800 dark:text-orange-200 border-orange-200 dark:border-orange-800",
-  MEDIUM: "bg-yellow-100 dark:bg-yellow-900/30 text-yellow-800 dark:text-yellow-200 border-yellow-200 dark:border-yellow-800",
-  LOW: "bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-200 border-gray-200 dark:border-gray-700",
+const TACTIC_SEVERITY_COLORS: Record<string, string> = {
+  CRITICAL: "bg-red-50 dark:bg-red-900/30 text-red-800 dark:text-red-200 border-red-200 dark:border-red-800",
+  HIGH: "bg-orange-50 dark:bg-orange-900/30 text-orange-800 dark:text-orange-200 border-orange-200 dark:border-orange-800",
+  MEDIUM: "bg-yellow-50 dark:bg-yellow-900/30 text-yellow-800 dark:text-yellow-200 border-yellow-200 dark:border-yellow-800",
+  LOW: "bg-gray-50 dark:bg-gray-800 text-gray-800 dark:text-gray-200 border-gray-200 dark:border-gray-700",
 };
 
 // ============================================================================
@@ -142,7 +131,7 @@ function SampleCard({ sample, onClick }: { sample: SamplePayload; onClick: () =>
 
 function InputTabs({ activeMode, onChange }: { activeMode: InputMode; onChange: (mode: InputMode) => void }) {
   const tabs: Array<{ id: InputMode; label: string; icon: React.ReactNode }> = [
-    { id: "text", label: "Text/URL", icon: <FileText className="w-4 h-4" /> },
+    { id: "text", label: "Text/Chat", icon: <FileText className="w-4 h-4" /> },
     { id: "image", label: "Screenshot", icon: <Image className="w-4 h-4" /> },
     { id: "audio", label: "Voice Note", icon: <Mic className="w-4 h-4" /> },
   ];
@@ -195,7 +184,7 @@ function TextInput({
         placeholder={placeholder}
         rows={5}
         className="w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent resize-y transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-        aria-label="Paste suspicious message, URL, or description here"
+        aria-label="Paste suspicious message, WhatsApp forward, SMS, email, URL, or describe a call..."
       />
       <div className="flex items-center justify-between">
         <span className="text-xs text-gray-500 dark:text-gray-400">
@@ -420,50 +409,77 @@ function AudioInput({
   );
 }
 
-function RedFlagBadge({ flag }: { flag: AnalysisResult["redFlags"][0] }) {
+function HookTacticCard({ tactic }: { tactic: HookTactic }) {
+  // All Hook tactics are treated as HIGH/CRITICAL severity for display
   return (
-    <div className={`flex items-start gap-3 p-4 rounded-xl border ${SEVERITY_COLORS[flag.severity]}`}>
-      <div className="flex-shrink-0 w-8 h-8 rounded-lg bg-current/20 flex items-center justify-center">
-        <AlertCircle className="w-4 h-4" />
+    <div className="flex items-start gap-3 p-4 rounded-xl border bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800">
+      <div className="flex-shrink-0 w-8 h-8 rounded-lg bg-red-100 dark:bg-red-900/50 flex items-center justify-center">
+        <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400" />
       </div>
-      <div className="flex-1">
-        <div className="flex items-center gap-2 mb-1">
-          <span className="font-medium text-gray-900 dark:text-gray-100">{flag.type.replace(/_/g, " ")}</span>
-          <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-current/20 text-current">
-            {flag.severity}
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2 mb-1 flex-wrap">
+          <span className="font-medium text-gray-900 dark:text-gray-100">{tactic.tactic.replace(/_/g, " ")}</span>
+          <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300">
+            HOOK TACTIC
           </span>
         </div>
-        <p className="text-sm text-gray-700 dark:text-gray-300">{flag.description}</p>
-        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded max-w-full truncate block">
-          "{flag.evidence}"
+        <p className="text-sm text-gray-700 dark:text-gray-300 mb-2">Evidence: <span className="font-mono bg-white dark:bg-gray-800 px-1.5 py-0.5 rounded text-red-700 dark:text-red-300">"{tactic.evidence}"</span></p>
+        <p className="text-sm text-gray-600 dark:text-gray-400 bg-white/50 dark:bg-gray-800/50 p-3 rounded-lg border border-gray-200 dark:border-gray-700">
+          Why it's fake: {tactic.whyItsFake}
         </p>
       </div>
     </div>
   );
 }
 
-function ActionItem({ action, index }: { action: string; index: number }) {
+function ActionStep({ step, index }: { step: string; index: number }) {
   return (
     <div className="flex items-start gap-3 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-200 dark:border-gray-700">
-      <span className="flex-shrink-0 w-6 h-6 rounded-full bg-primary/10 text-primary flex items-center justify-center text-sm font-medium">
+      <span className="flex-shrink-0 w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center text-lg font-bold">
         {index + 1}
       </span>
-      <p className="text-gray-900 dark:text-gray-100">{action}</p>
+      <p className="text-gray-900 dark:text-gray-100 text-base">{step}</p>
     </div>
   );
 }
 
-function ReportingCard({ info }: { info: AnalysisResult["reportingInfo"] }) {
-  if (!info.showReporting) return null;
+function FamilyAlertCard({ message, onCopy }: { message: string; onCopy: () => void }) {
+  if (!message) return null;
 
+  return (
+    <div className="p-5 bg-blue-50 dark:bg-blue-900/20 rounded-2xl border border-blue-200 dark:border-blue-800">
+      <div className="flex items-start gap-3 mb-4">
+        <MessageSquare className="w-6 h-6 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
+        <div>
+          <h4 className="font-semibold text-gray-900 dark:text-gray-100">Break the Isolation — Send to Family</h4>
+          <p className="text-sm text-gray-600 dark:text-gray-400">
+            Scammers demand secrecy. Sending this to a trusted person breaks their control.
+          </p>
+        </div>
+      </div>
+      <div className="bg-white dark:bg-gray-800 rounded-xl p-4 border border-blue-200 dark:border-blue-800 mb-3">
+        <p className="text-gray-900 dark:text-gray-100 text-base font-medium whitespace-pre-wrap">{message}</p>
+      </div>
+      <button
+        onClick={onCopy}
+        className="w-full px-6 py-3 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 transition-colors flex items-center justify-center gap-2"
+      >
+        <Copy className="w-4 h-4" />
+        Copy Alert to Send to Family
+      </button>
+    </div>
+  );
+}
+
+function ReportingCard() {
   return (
     <div className="p-5 bg-gradient-to-r from-red-50 to-orange-50 dark:from-red-900/20 dark:to-orange-900/20 rounded-2xl border border-red-200 dark:border-red-800">
       <div className="flex items-start gap-3 mb-4">
         <AlertTriangle className="w-6 h-6 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
         <div>
-          <h4 className="font-semibold text-gray-900 dark:text-gray-100">Report This Fraud</h4>
+          <h4 className="font-semibold text-gray-900 dark:text-gray-100">Report This Scam</h4>
           <p className="text-sm text-gray-600 dark:text-gray-400">
-            Help protect others by reporting this to Indian authorities
+            Help protect others by reporting to Indian authorities
           </p>
         </div>
       </div>
@@ -472,7 +488,7 @@ function ReportingCard({ info }: { info: AnalysisResult["reportingInfo"] }) {
           href="tel:1930"
           className="flex items-center gap-3 px-4 py-3 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 hover:border-primary transition-colors"
         >
-          <Shield className="w-5 h-5 text-primary" />
+          <Phone className="w-5 h-5 text-primary" />
           <div>
             <p className="font-medium text-gray-900 dark:text-gray-100">Call National Cybercrime Helpline</p>
             <p className="text-sm text-gray-500 dark:text-gray-400">1930 (24/7 toll-free)</p>
@@ -491,89 +507,76 @@ function ReportingCard({ info }: { info: AnalysisResult["reportingInfo"] }) {
           </div>
         </a>
       </div>
-      {info.additionalInfo && (
-        <p className="mt-3 text-sm text-gray-700 dark:text-gray-300 bg-white/50 dark:bg-gray-800/50 p-3 rounded-lg border border-gray-200 dark:border-gray-700">
-          {info.additionalInfo}
-        </p>
-      )}
     </div>
   );
 }
 
-function ResultsDashboard({ result, onNewAnalysis }: { result: AnalysisResult; onNewAnalysis: () => void }) {
+function ResultsDashboard({ result, onNewAnalysis, onCopyFamilyAlert }: { result: AnalysisResult; onNewAnalysis: () => void; onCopyFamilyAlert: () => void }) {
   const config = VERDICT_CONFIG[result.verdict];
+  const isScam = result.verdict === "SCAM_HOOK";
+  const isSuspicious = result.verdict === "SUSPICIOUS";
 
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* Verdict Header */}
+      {/* Verdict Header - Impossible to misread */}
       <div className={`rounded-2xl border p-6 ${config.bgColor} ${config.borderColor}`}>
         <div className="flex items-center gap-4">
           <div className={`p-4 rounded-2xl ${config.bgColor} ${config.borderColor}`}>
             {config.icon}
           </div>
-          <div className="flex-1">
-            <div className="flex items-center gap-3 mb-1">
-              <h2 className={`text-2xl font-bold ${config.color}`}>{config.label}</h2>
-              <span className={`px-3 py-1 rounded-full text-sm font-medium ${config.borderColor} ${config.color}`}>
-                Risk Score: {result.riskScore}/100
-              </span>
-            </div>
-            <p className="text-gray-700 dark:text-gray-300">{result.explanation}</p>
-          </div>
-          <div className="text-right">
-            <p className="text-sm text-gray-500 dark:text-gray-400">Confidence</p>
-            <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-              {Math.round(result.confidence * 100)}%
-            </p>
+          <div className="flex-1 min-w-0">
+            <h2 className={`text-2xl sm:text-3xl font-bold ${config.color}`}>{config.label}</h2>
+            <p className={`text-lg font-medium ${config.color} mt-1`}>{result.headline}</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Risk Score: {result.riskScore}/100 • Confidence: {Math.round(result.confidence * 100)}%</p>
           </div>
         </div>
       </div>
 
-      {/* Red Flags */}
-      {result.redFlags.length > 0 && (
+      {/* Hook Tactics Detected */}
+      {result.hookTacticsDetected.length > 0 && (
         <div className="space-y-4">
           <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-risk-high" />
-            Red Flags Detected ({result.redFlags.length})
+            <AlertTriangle className="w-5 h-5 text-red-600" />
+            Hook Tactics Detected ({result.hookTacticsDetected.length})
           </h3>
           <div className="space-y-3">
-            {result.redFlags.map((flag, i) => (
-              <RedFlagBadge key={i} flag={flag} />
+            {result.hookTacticsDetected.map((tactic, i) => (
+              <HookTacticCard key={i} tactic={tactic} />
             ))}
           </div>
         </div>
       )}
 
-      {/* Immediate Actions */}
+      {/* Immediate Steps - Exactly 3 */}
       <div className="space-y-4">
         <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
           <Zap className="w-5 h-5 text-primary" />
-          Immediate Actions
+          What To Do Right Now
         </h3>
         <div className="space-y-2">
-          {result.immediateActions.map((action, i) => (
-            <ActionItem key={i} action={action} index={i} />
+          {result.immediateSteps.map((step, i) => (
+            <ActionStep key={i} step={step} index={i} />
           ))}
         </div>
       </div>
 
+      {/* Family Alert - One-click copy */}
+      <FamilyAlertCard message={result.familyAlertMessage} onCopy={onCopyFamilyAlert} />
+
       {/* Reporting */}
-      <ReportingCard info={result.reportingInfo} />
+      {(isScam || isSuspicious) && <ReportingCard />}
 
       {/* New Analysis Button */}
       <button
         onClick={onNewAnalysis}
         className="w-full px-6 py-3 bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100 rounded-xl font-medium hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors flex items-center justify-center gap-2"
       >
-        <ArrowLeft className="w-4 h-4" />
+        <ChevronLeft className="w-4 h-4" />
         Analyze Another
       </button>
     </div>
   );
 }
-
-// Need to import ArrowLeft
-import { ArrowLeft } from "lucide-react";
 
 function LoadingState() {
   return (
@@ -581,8 +584,8 @@ function LoadingState() {
       <div className="flex items-center justify-center gap-4 p-8">
         <Loader2 className="w-10 h-10 text-primary animate-spin" />
         <div>
-          <p className="text-lg font-medium text-gray-900 dark:text-gray-100">Analyzing for fraud...</p>
-          <p className="text-sm text-gray-500 dark:text-gray-400">Checking against known scam patterns</p>
+          <p className="text-lg font-medium text-gray-900 dark:text-gray-100">Analyzing for Hook scam tactics...</p>
+          <p className="text-sm text-gray-500 dark:text-gray-400">Checking for Digital Arrest, fake authority, coercion patterns</p>
         </div>
       </div>
       <div className="grid grid-cols-3 gap-4 text-center">
@@ -639,6 +642,7 @@ export default function HomePage() {
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   // Handle image compression
   const handleImageSelect = useCallback(async (file: File) => {
@@ -696,6 +700,7 @@ export default function HomePage() {
     setIsLoading(true);
     setError(null);
     setResult(null);
+    setCopied(false);
 
     try {
       const response = await fetch("/api/analyze", {
@@ -724,9 +729,19 @@ export default function HomePage() {
     setTextInput(sample.input.text || "");
     setResult(null);
     setError(null);
+    setCopied(false);
     // Scroll to input area
     document.getElementById("input-area")?.scrollIntoView({ behavior: "smooth" });
   }, []);
+
+  // Copy family alert to clipboard
+  const handleCopyFamilyAlert = useCallback(() => {
+    if (result?.familyAlertMessage) {
+      navigator.clipboard.writeText(result.familyAlertMessage);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  }, [result]);
 
   // Reset for new analysis
   const handleNewAnalysis = useCallback(() => {
@@ -738,6 +753,7 @@ export default function HomePage() {
     if (audioPreview) URL.revokeObjectURL(audioPreview);
     setAudioPreview(null);
     setError(null);
+    setCopied(false);
     setInputMode("text");
     document.getElementById("input-area")?.scrollIntoView({ behavior: "smooth" });
   }, [audioPreview]);
@@ -751,8 +767,8 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Hero Section */}
-      <header className="relative overflow-hidden bg-gradient-to-br from-primary via-blue-600 to-indigo-700 text-white">
+      {/* Hero Section - Stage 02 Focus */}
+      <header className="relative overflow-hidden bg-gradient-to-br from-red-600 via-red-700 to-red-900 text-white">
         <div className="absolute inset-0 bg-[url(&#39;data:image/svg+xml,%3Csvg width=%2760%27 height=%2760%27 viewBox=%270 0 60 60%27 xmlns=%27http://www.w3.org/2000/svg%27%3E%3Cg fill=%27none%27 fill-rule=%27evenodd%27%3E%3Cg fill=%27%2523ffffff%27 fill-opacity=%270.03%27%3E%3Cpath d=%27M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z%27/%3E%3C/g%3E%3C/g%3E%3C/svg%27&#39;)] opacity-50" />
         <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-24">
           <div className="max-w-3xl">
@@ -760,24 +776,28 @@ export default function HomePage() {
               <Shield className="w-4 h-4" />
               <span className="text-sm font-medium">PromptWars x Quad Hackathon</span>
             </div>
-            <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-tight mb-6">
+            <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-tight mb-4">
               Fraud Shield
             </h1>
-            <p className="text-xl sm:text-2xl text-white/90 mb-8 max-w-2xl leading-relaxed">
-              AI-powered scam detection for Indian users. Analyze suspicious messages, screenshots,
-              and voice notes instantly with Gemini 2.5 Flash.
+            <p className="text-xl sm:text-2xl text-white/90 mb-4 max-w-2xl leading-relaxed">
+              Stage 02: The Hook — Digital Arrest & Coercion Shield
             </p>
-            <div className="flex flex-wrap items-center gap-4">
+            <p className="text-lg text-white/80 mb-8 max-w-2xl">
+              Scared? Rushed? Pressured by "CBI", "Police", or "Customs"? Paste the message, screenshot, or audio. Get calm, clear steps in seconds.
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
               <span className="px-4 py-2 bg-white/10 backdrop-blur-sm rounded-xl border border-white/20 text-sm font-medium">
-                <Star className="w-4 h-4 inline mr-1" /> Multimodal: Text + Image + Audio
+                <Star className="w-4 h-4 inline mr-1" /> Multimodal: Text + Screenshot + Voice
               </span>
               <span className="px-4 py-2 bg-white/10 backdrop-blur-sm rounded-xl border border-white/20 text-sm font-medium">
-                <Shield className="w-4 h-4 inline mr-1" /> 1930 & Chakshu Reporting
+                <Shield className="w-4 h-4 inline mr-1" /> 1930 & Chakshu Ready
+              </span>
+              <span className="px-4 py-2 bg-white/10 backdrop-blur-sm rounded-xl border border-white/20 text-sm font-medium">
+                <MessageSquare className="w-4 h-4 inline mr-1" /> One-Copy Family Alert
               </span>
             </div>
           </div>
         </div>
-        {/* Decorative elements */}
         <div className="absolute bottom-0 left-0 right-0 h-32 bg-gradient-to-t from-gray-50 dark:from-gray-900 to-transparent" />
       </header>
 
@@ -816,7 +836,7 @@ export default function HomePage() {
                   onChange={setTextInput}
                   onSubmit={handleSubmit}
                   disabled={isLoading}
-                  placeholder="Paste a suspicious message, WhatsApp forward, SMS, email, URL, or describe a call..."
+                  placeholder="Paste WhatsApp forward, SMS, email, call transcript, or describe the video call..."
                 />
               )}
               {inputMode === "image" && (
@@ -852,8 +872,14 @@ export default function HomePage() {
           <h2 id="results-heading" className="sr-only">Analysis Results</h2>
 
           {isLoading && <LoadingState />}
-          {!isLoading && result && <ResultsDashboard result={result} onNewAnalysis={handleNewAnalysis} />}
-          {!isLoading && !result && !isLoading && (
+          {!isLoading && result && (
+            <ResultsDashboard
+              result={result}
+              onNewAnalysis={handleNewAnalysis}
+              onCopyFamilyAlert={handleCopyFamilyAlert}
+            />
+          )}
+          {!isLoading && !result && (
             <div className="text-center py-16 bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700">
               <Shield className="w-16 h-16 text-gray-300 dark:text-gray-600 mx-auto mb-4" />
               <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100 mb-2">Ready to Analyze</h3>
@@ -868,7 +894,7 @@ export default function HomePage() {
       {/* Footer */}
       <footer className="py-8 px-4 border-t border-gray-200 dark:border-gray-800 mt-16">
         <div className="max-w-7xl mx-auto text-center text-sm text-gray-500 dark:text-gray-400 space-y-2">
-          <p>Built for <strong>PromptWars x Quad Hackathon</strong> with Next.js 15, Gemini 2.5 Flash & Tailwind CSS</p>
+          <p>Built for <strong>PromptWars x Quad Hackathon</strong> — Stage 02: The Hook Focus</p>
           <p>
             Not a substitute for official verification. Always confirm with your bank or official sources.
             <a href="https://sancharsaathi.gov.in/chakshu/" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline ml-1">

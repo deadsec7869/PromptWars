@@ -1,4 +1,4 @@
-# Fraud Shield - AI-Powered Scam Detection for India
+# Fraud Shield - Stage 02: The Hook — Digital Arrest & Coercion Shield
 
 [![PromptWars x Quad Hackathon](https://img.shields.io/badge/PromptWars-x%20Quad%20Hackathon-purple)](https://promptwars.com)
 [![Next.js 15](https://img.shields.io/badge/Next.js-15-black)](https://nextjs.org)
@@ -6,28 +6,33 @@
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind-3-38bdf8)](https://tailwindcss.com)
 [![Gemini 2.5 Flash](https://img.shields.io/badge/Gemini-2.5%20Flash-4285f4)](https://ai.google.dev)
 
-A production-ready multimodal fraud detection web app that helps Indian users instantly identify scams across text messages, screenshots, and voice notes. Built for the **PromptWars x Quad Hackathon** with focus on prompt engineering quality, codebase cleanliness, and live functionality.
+A production-ready multimodal fraud detection web app focused on **Stage 02: The Hook** — "Digital Arrest", Fake Police/CBI/TRAI/Customs, and High-Pressure Coercion scams. Built for the **PromptWars x Quad Bengaluru Hackathon** with focus on prompt engineering quality, codebase cleanliness, and live functionality for scared, rushed, non-tech-savvy Indian users.
 
-## 🎯 Problem Solved
+## 🎯 Problem Solved: Stage 02 "The Hook"
 
-Indian users face an epidemic of digital fraud:
-- **UPI Collect Request Scams**: Fake "money received" links that actually send money OUT
-- **OTP Scams**: Scammers tricking users into sharing one-time passwords
-- **Fake Customer Care**: Impersonating banks/companies to gain remote access
-- **Job/Loan Scams**: Advance-fee fraud targeting job seekers
-- **QR Code Scams**: "Scan to receive" that authorizes payments FROM your account
+Indian users are increasingly targeted by **Hook-stage coercion scams** where scammers impersonate authority to terrify victims into immediate compliance:
 
-Fraud Shield analyzes suspicious content in seconds and provides structured, actionable guidance including Indian cybercrime reporting (1930 helpline, Chakshu portal).
+- **Digital Arrest Threats**: "You're under digital arrest via video call" (legally impossible in India)
+- **Fake CBI/Police/TRAI/Customs**: Impersonation with fake badges, FIR numbers, officer names
+- **Fake Courier/Customs Parcels**: "Your parcel with drugs/passports seized" — demands payment to clear
+- **Artificial Countdown Deadlines**: "2 hours", "3 hours", "today only" — manufactured urgency
+- **Isolation/Secrecy Demands**: "Don't tell anyone", "court order", "national security" — breaks family contact
+- **KYC/SIM Suspension Threats**: "Account frozen", "SIM blocked in 3 hours" — fake urgency
+- **Demand for Money to "Clear Name"**: UPI payments to "settle case", "penalty", "refundable deposit"
+
+**Target Users**: Elderly parents, first-time smartphone users, students, job seekers — anyone scared and rushed in the moment who needs calm, clear, immediate guidance in plain English.
 
 ## ✨ Features
 
 | Feature | Description |
 |---------|-------------|
-| **Multimodal Input** | Text/URL paste, screenshot upload, voice note recording |
+| **Hook-Focused Detection** | 12 specific Stage 02 coercion tactics (fake authority, digital arrest, countdown, isolation, fake parcels, KYC threats, video call impersonation, case numbers, arrest warrants, money demands, no verification, fake badges) |
+| **Multimodal Input** | Text/Chat paste, screenshot upload, voice note recording — all analyzed for Hook tactics |
 | **Client-Side Compression** | Auto-compresses images to ≤1024px, 0.8 JPEG quality (stays under Vercel 4.5MB limit) |
-| **Structured JSON Output** | Risk score (0-100), verdict, red flags, explanation, immediate actions, reporting info |
-| **One-Click Demos** | 3 realistic test cases: UPI scam, Job scam, Legitimate bank SMS |
-| **Indian Context** | Detects UPI, OTP, KYC, Aadhaar, PAN, bank SMS formats, common Indian scam patterns |
+| **Structured JSON Output** | Verdict (SCAM_HOOK/SUSPICIOUS/SAFE), risk score (0-100), calm headline, hook tactics with evidence & why fake, 3 immediate steps, family alert message |
+| **One-Click Family Alert** | Ready-to-send WhatsApp/SMS text breaks isolation — one tap copies to clipboard |
+| **Anti-False-Positive Design** | Legitimate bank alerts, real courier tracking, official KYC reminders → clearly SAFE |
+| **Indian Reporting Built-In** | 1930 National Cybercrime Helpline & Chakshu portal in every SCAM_HOOK/SUSPICIOUS result |
 | **Zero Auth/DB** | Stateless, works immediately on first load |
 | **Vercel Ready** | `maxDuration = 60`, optimized for serverless deployment |
 
@@ -36,27 +41,42 @@ Fraud Shield analyzes suspicious content in seconds and provides structured, act
 ```
 src/
 ├── app/
-│   ├── api/analyze/route.ts    # API endpoint with Gemini 2.5 Flash
+│   ├── api/analyze/route.ts    # API endpoint with Gemini 2.5 Flash (maxDuration=60)
 │   ├── globals.css             # Tailwind + design tokens
 │   ├── layout.tsx              # Root layout + metadata
-│   └── page.tsx                # Single-page responsive UI
+│   └── page.tsx                # Single-page responsive UI (Hook-focused)
 ├── lib/
-│   ├── prompts.ts              # System instruction, few-shots, responseSchema
+│   ├── prompts.ts              # System instruction, few-shots, responseSchema (Stage 02)
 │   ├── compressImage.ts        # Client-side canvas compression
-│   └── samples.ts              # 3 demo payloads
+│   └── samples.ts              # 3 hyper-realistic demo payloads
 ├── components/                 # (UI components inline in page.tsx)
 └── types/                      # (Types inline with components)
 ```
 
 ## 🎨 Prompt Architecture (`src/lib/prompts.ts`)
 
-The prompt engineering is the core innovation:
+The prompt engineering is the core innovation, tailored for **Stage 02 Hook scams**:
 
-1. **System Instruction** - Indian-context cybersecurity expert persona with strict guardrails
-2. **Strict JSON Schema** - `responseMimeType: "application/json"` with typed `responseSchema`
-3. **Few-Shot Examples** - 6 examples covering UPI collect, job scam, legitimate SMS, fake support, QR scam, OTP scam
-4. **Risk Calibration** - 0-20 SAFE, 21-50 SUSPICIOUS, 51-80 HIGH_RISK, 81-100 CRITICAL
-5. **Guardrails** - Never asks for OTP/PIN, always includes 1930/Chakshu for suspicious+
+1. **System Instruction** — Calm, protective anti-coercion guardian trained on 12 Hook tactics with strict anti-false-positive rules for legitimate messages
+2. **Strict JSON Schema** — `responseMimeType: "application/json"` with typed `responseSchema` returning:
+   - `verdict`: "SCAM_HOOK" | "SUSPICIOUS" | "SAFE"
+   - `riskScore`: 0-100
+   - `headline`: Calm 8-word directive for panicked user
+   - `hookTacticsDetected`: Array of `{ tactic, evidence, whyItsFake }`
+   - `immediateSteps`: Exactly 3 short numbered actions
+   - `familyAlertMessage`: Ready-to-send WhatsApp/SMS (≤160 chars)
+   - `confidence`: 0.0-1.0
+3. **Few-Shot Examples** — 5 hyper-realistic examples:
+   - Digital Arrest / Fake CBI Video Call Threat (SCAM_HOOK, 98)
+   - Urgent KYC / Customs Parcel Coercion (SCAM_HOOK, 95)
+   - Legitimate Bank Transaction & Delivery (SAFE, 3)
+   - Legitimate Bank KYC Reminder (SAFE, 2)
+   - Fake Police WhatsApp Audio Threat (SCAM_HOOK, 97)
+4. **Risk Calibration for Hook Scams**:
+   - 0-15: SAFE (genuine bank/courier/official messages)
+   - 16-50: SUSPICIOUS (ambiguous Hook elements)
+   - 51-100: SCAM_HOOK (multiple coercion tactics detected)
+5. **Guardrails** — Never asks for OTP/PIN, always includes 1930/Chakshu for SCAM_HOOK/SUSPICIOUS
 
 ## 🚀 Quick Start
 
@@ -110,48 +130,50 @@ maxOutputTokens: 8192,
 
 Click any sample card to instantly test:
 
-1. **UPI Collect Request Scam** → Expects CRITICAL (90-100)
-2. **Work-From-Home Job Scam** → Expects HIGH_RISK (70-85)
-3. **Legitimate HDFC Bank SMS** → Expects SAFE (0-15)
+1. **Digital Arrest / Fake CBI Video Call Threat** → Expects SCAM_HOOK (90-100)
+   - Fake Inspector, "digital arrest", seized parcel with drugs/passports, 2-hour ₹15L deadline, secrecy demand
+2. **Urgent KYC / Customs Parcel Coercion** → Expects SCAM_HOOK (90-100)
+   - Fake TRAI/Customs, SIM block in 3 hours, FedEx parcel with heroin/Aadhaar, ₹50K UPI settlement, arrest warrant threat
+3. **Legitimate Bank Transaction & Delivery Notification** → Expects SAFE (0-10)
+   - Real HDFC salary credit with masked account/reference/toll-free + Blue Dart delivery with AWB tracking
 
-## 📊 API Response Format
+## 📊 API Response Format (Stage 02)
 
 ```json
 {
-  "riskScore": 95,
-  "verdict": "CRITICAL",
-  "redFlags": [
+  "verdict": "SCAM_HOOK",
+  "riskScore": 98,
+  "headline": "Hang up. Call family. This is fake.",
+  "hookTacticsDetected": [
     {
-      "type": "UPI_COLLECT_REQUEST",
-      "description": "UPI collect request disguised as money received...",
-      "severity": "CRITICAL",
-      "evidence": "upi://pay?pa=scammer@upi&am=50000"
+      "tactic": "FAKE_CBI_POLICE_AUTHORITY",
+      "evidence": "Inspector Rajesh Kumar, Badge CB1245, CBI Cyber Crime Division",
+      "whyItsFake": "Real CBI never conducts arrests or demands money over video calls"
+    },
+    {
+      "tactic": "DIGITAL_ARREST_THREAT",
+      "evidence": "You are under digital arrest effective immediately",
+      "whyItsFake": "Digital arrest does not exist in Indian law - no one can be arrested over video call"
     }
   ],
-  "explanation": "This is a classic UPI collect request scam...",
-  "immediateActions": [
-    "DO NOT click the UPI link",
-    "Delete this message immediately",
-    "Report on Chakshu portal...",
-    "Call 1930 if you accidentally approved"
+  "immediateSteps": [
+    "1. Hang up immediately - do not pay, do not share details",
+    "2. Call 1930 (National Cybercrime Helpline) and report this",
+    "3. Send the family alert message below to a trusted person right now"
   ],
-  "reportingInfo": {
-    "showReporting": true,
-    "cybercrimeHelpline": "1930",
-    "chakshuPortal": "https://sancharsaathi.gov.in/chakshu/",
-    "additionalInfo": "Report the UPI ID and phone number"
-  },
-  "confidence": 0.98
+  "familyAlertMessage": "SCAM ALERT: Fake CBI video call claiming digital arrest. Do not panic. I'm safe. Call me back.",
+  "confidence": 0.99
 }
 ```
 
 ## 🛡 Security & Privacy
 
-- **No data storage** - All analysis happens in-memory, nothing persisted
-- **No auth required** - Works immediately, no accounts
-- **Client-side compression** - Images compressed before upload
-- **API key server-side only** - Never exposed to client
-- **CORS/CSRF protected** - Next.js built-in protections
+- **No data storage** — All analysis happens in-memory, nothing persisted
+- **No auth required** — Works immediately, no accounts
+- **Client-side compression** — Images compressed before upload
+- **API key server-side only** — Never exposed to client
+- **CORS/CSRF protected** — Next.js built-in protections
+- **100% English UI** — Hack2Skill AI evaluates submissions in English
 
 ## 📁 Project Structure
 
