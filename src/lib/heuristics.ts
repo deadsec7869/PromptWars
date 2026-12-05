@@ -1,0 +1,651 @@
+/**
+ * Fraud Shield - Stage 02: The Hook Heuristics Engine
+ *
+ * Zero-dependency deterministic signal detector for Indian "Digital Arrest" /
+ * Fake Authority / Coercion scams. Provides:
+ * - extractHookSignals(text): injects deterministic context into Gemini
+ * - buildHeuristicFallback(text): returns exact typed JSON response shape
+ *   if Gemini fails or hits rate limits, guaranteeing the live app never crashes.
+ */
+
+// ============================================================================
+// TYPE DEFINITIONS (matching src/lib/prompts.ts responseSchema exactly)
+// ============================================================================
+
+export type Verdict = "SCAM_HOOK" | "SUSPICIOUS" | "SAFE";
+
+export interface HookTactic {
+  tactic: string;
+  evidence: string;
+  whyItsFake: string;
+}
+
+export interface AnalysisResponse {
+  verdict: Verdict;
+  riskScore: number;
+  headline: string;
+  hookTacticsDetected: HookTactic[];
+  immediateSteps: string[];
+  familyAlertMessage: string;
+  confidence: number;
+}
+
+// ============================================================================
+// PATTERN LIBRARIES - Indian Context Keywords & Regex
+// ============================================================================
+
+// Fake Authority / Digital Arrest Claims
+const FAKE_AUTHORITY_PATTERNS = [
+  // Agency names
+  /\b(CBI|ED|Narcotics|Cyber\s*Crime|TRAI|RBI|Customs|Income\s*Tax|GST|Police|Law\s*Enforcement)\b/gi,
+  // Digital arrest / surveillance
+  /\b(digital\s*arrest|under\s*surveillance|arrest\s*warrant|virtual\s*arrest|online\s*arrest)\b/gi,
+  // Official sounding
+  /\b(FIR\s*(No|Number)?|Case\s*(No|Number)?|Warrant\s*(No|Number)?|Section\s*\d+|IPC|CrPC)\b/gi,
+  // Officer titles
+  /\b(Inspector|DCP|ACP|Commissioner|Superintendent|Officer|Agent)\s+[A-Z][a-z]+/gi,
+  // Badge numbers
+  /\b(Badge|ID|Number)\s*[:#]?\s*[A-Z0-9]{4,}/gi,
+];
+
+// Isolation & Secrecy Coercion
+const ISOLATION_PATTERNS = [
+  /\b(do\s*not\s*disconnect|stay\s*on\s*(the\s*)?(video\s*)?call|keep\s*this\s*(secret|confidential)|do\s*not\s*inform\s*(family|anyone|relatives|parents)|do\s*not\s*share\s*(?:this|it)?\s*(?:with\s*)?(?:anyone|family|relatives))\b/gi,
+  /\b(confidential|court\s*order|secrecy|national\s*security|classified|don\'t\s*tell)\b/gi,
+  /\b(speak\s*only\s*to\s*me|talk\s*only\s*to\s*me|communicate\s*only\s*with\s*me|secure\s*procedure)\b/gi,
+];
+
+// KYC/SIM Suspension Threats (high-pressure fake KYC scams)
+const KYC_THREAT_PATTERNS = [
+  /\bKYC\b.{0,20}?(expired|expir|frozen|blocked|suspend|pending|update\s*required|due)\b/gi,
+  /\bSIM\b.{0,10}?(blocked|suspend|deactivat|expired|frozen)\b/gi,
+  /\bAadhaar\b.{0,10}?(suspend|blocked|deactivat|linked|misuse)\b/gi,
+  /\b(account|card)\b.{0,15}?(frozen|blocked|suspend|restricted)\b.{0,10}?(in|within)\s*\d+\s*(hour|minute|hr|min)/gi,
+];
+
+// Financial & Remote-Access Traps
+const FINANCIAL_TRAP_PATTERNS = [
+  // UPI / payment for verification
+  /\b(UPI|transfer|deposit)\s*(for|to)\s*(verify|verification|clear|settle|release|refund|security)\b/gi,
+  /\b(refundable\s*(security\s*)?deposit|penalty|fine|settlement\s*fee|clearance\s*fee)\b/gi,
+  // "pay X to clear/settle/release" but NOT "pay at [official domain]"
+  /\bpay\s+(?:₹?\d+|money|amount|penalty|fine|fee)\s+(?:to|for)\s*(?:clear|settle|release|verify|refund|security)\b/gi,
+  // Remote access tools
+  /\b(AnyDesk|TeamViewer|RustDesk|UltraViewer|Chrome\s*Remote\s*Desktop|QuickSupport|AirDroid|Screen\s*Share|screen\s*sharing)\b/gi,
+  // APK / app download
+  /\b(download|install)\s*(the\s*)?(app|application|APK|software)\b/gi,
+  // OTP sharing
+  /\b(share|send|give|tell)\s*(me\s*)?(the\s*)?(OTP|O\.T\.P|one\s*time\s*password|verification\s*code)\b/gi,
+];
+
+// Legitimate Safety Indicators (should push toward SAFE)
+const LEGITIMATE_SAFETY_PATTERNS = [
+  // Official bank toll-free
+  /\b1800\s*[-]?\s*\d{3,4}\s*[-]?\s*\d{3,4}\b/g,
+  // Bank names with official context
+  /\b(HDFC|SBI|ICICI|Axis|Kotak|PNB|BOB|Canara|Union|Indian\s*Bank|Yes\s*Bank|IDFC|RBL|Federal|IndusInd)\b.*\b(bank|official|toll.free|customer\s*care)\b/gi,
+  // "Never shares OTP" / "Never asks for"
+  /\b(never\s*(asks?|shares?|requests?)\s*(for\s*)?(OTP|password|PIN|CVV|pin|otp))\b/gi,
+  /\b(do\s*not\s*(share|give|tell)\s*(your\s*)?(OTP|password|PIN|CVV|pin|otp))\b/gi,
+  // Standard delivery OTP without payment
+  /\b(delivery|OTP)\b.*\b(for\s*(delivery|verification|pickup|collection))\b/gi,
+  // Courier tracking legitimate
+  /\b(AWB|tracking|consignment|docket)\s*(number|no|id)?\s*[:#]?\s*[A-Z0-9]{8,}/gi,
+  /\b(Blue\s*Dart|Delhivery|Ecom\s*Express|Xpressbees|DTDC|India\s*Post|Speed\s*Post)\b/gi,
+  // Government e-challan / official
+  /\b(e[\s-]?challan|parivahan|vahan|sarathi|official\s*government|gov\.in|nic\.in)\b/gi,
+];
+
+// Urgency / Countdown patterns (amplifies risk)
+const URGENCY_PATTERNS = [
+  /\b(\d+\s*(hour|minute|hr|min|minute)s?\s*(left|remaining|only|deadline|ultimatum))\b/gi,
+  /\b(immediately|right\s*now|urgent|last\s*chance|final\s*notice|act\s*now)\b/gi,
+  /\b(in\s*\d+\s*(minute|min|hr|hour)s?)\b/gi,
+  /\b(within\s*\d+\s*(minute|min|hr|hour)s?)\b/gi,
+];
+
+// ============================================================================
+// HELPER FUNCTIONS
+// ============================================================================
+
+function findMatches(text: string, patterns: RegExp[]): string[] {
+  const matches: string[] = [];
+  for (const pattern of patterns) {
+    const found = text.match(pattern);
+    if (found) {
+      matches.push(...found.map((m) => m.trim()));
+    }
+  }
+  return [...new Set(matches)]; // deduplicate
+}
+
+function countPatternHits(text: string, patterns: RegExp[]): number {
+  let count = 0;
+  for (const pattern of patterns) {
+    const found = text.match(pattern);
+    if (found) count += found.length;
+  }
+  return count;
+}
+
+function clampScore(score: number): number {
+  return Math.max(0, Math.min(100, Math.round(score)));
+}
+
+// ============================================================================
+// MAIN EXPORT: extractHookSignals
+// ============================================================================
+
+export interface HookSignals {
+  fakeAuthority: string[];
+  digitalArrest: string[];
+  isolationSecrecy: string[];
+  financialTraps: string[];
+  urgency: string[];
+  legitimateIndicators: string[];
+  kycThreats: string[];
+  riskFactors: number; // 0-10 raw count
+  safetyFactors: number; // 0-10 raw count
+}
+
+export function extractHookSignals(text: string): HookSignals {
+  const normalizedText = text.toLowerCase();
+
+  const fakeAuthority = findMatches(text, FAKE_AUTHORITY_PATTERNS);
+  const isolationSecrecy = findMatches(text, ISOLATION_PATTERNS);
+  const financialTraps = findMatches(text, FINANCIAL_TRAP_PATTERNS);
+  const urgency = findMatches(text, URGENCY_PATTERNS);
+  const legitimateIndicators = findMatches(text, LEGITIMATE_SAFETY_PATTERNS);
+  let kycThreats = findMatches(text, KYC_THREAT_PATTERNS);
+
+  // Filter out legitimate KYC messages (future deadline + official toll-free + no urgency/threats)
+  const hasFutureDeadline = /\b(?:by|until|before)\s+\d{1,2}[-/]\w{3}[-/]\d{2,4}\b/i.test(text);
+  const hasOfficialTollFree = /\b1800\s*[-]?\s*\d{3,4}\s*[-]?\s*\d{3,4}\b/.test(text);
+  const hasNoUrgency = /no\s*(immediate|urgent)\s*action/i.test(text);
+  const hasBranchOrApp = /(visit\s*(?:nearest\s*)?branch|update\s*via\s*(?:app|imobile|ybank|mobile\s*app))/i.test(text);
+
+  const isLegitimateKyc = hasFutureDeadline && (hasOfficialTollFree || hasNoUrgency || hasBranchOrApp);
+
+  if (isLegitimateKyc) {
+    kycThreats = [];
+  }
+
+  // Specific digital arrest sub-patterns
+  const digitalArrest = fakeAuthority.filter((m) =>
+    /digital\s*arrest|under\s*surveillance|arrest\s*warrant|virtual\s*arrest|online\s*arrest/i.test(m)
+  );
+
+  // Weighted risk/safety factor counts
+  const riskFactors = Math.min(
+    10,
+    fakeAuthority.length * 1.5 +
+      isolationSecrecy.length * 2 +
+      financialTraps.length * 2 +
+      urgency.length * 1 +
+      kycThreats.length * 3  // KYC threats are high severity
+  );
+
+  const safetyFactors = Math.min(
+    10,
+    legitimateIndicators.length * 2
+  );
+
+  return {
+    fakeAuthority,
+    digitalArrest,
+    isolationSecrecy,
+    financialTraps,
+    urgency,
+    legitimateIndicators,
+    kycThreats,
+    riskFactors: Math.round(riskFactors),
+    safetyFactors: Math.round(safetyFactors),
+  };
+}
+
+// ============================================================================
+// FALLBACK BUILDER - Returns exact typed AnalysisResponse
+// ============================================================================
+
+const TACTIC_WHY_FAKE: Record<string, string> = {
+  FAKE_CBI_POLICE_AUTHORITY: "Real police/CBI never conduct arrests or demand money over video calls or messages",
+  DIGITAL_ARREST_THREAT: "Digital arrest does not exist in Indian law — no one can be arrested over a video call",
+  FAKE_COURIER_CUSTOMS_PARCEL: "Customs never informs suspects via WhatsApp/SMS about seized parcels with drugs or passports",
+  ARTIFICIAL_COUNTDOWN_DEADLINE: "Fake deadlines create panic — real investigations take weeks, not hours",
+  ISOLATION_SECRECY_DEMAND: "Scammers forbid contacting family to prevent exposure — real police encourage legal counsel",
+  FAKE_KYC_SUSPENSION_THREAT: "Banks/TRAI never block SIMs or accounts via threats — KYC is done at branch or official app",
+  VIDEO_CALL_IMPERSONATION: "Real officers never conduct investigations via personal WhatsApp/video calls",
+  OFFICIAL_SOUNDING_CASE_NUMBERS: "Fake case/FIR numbers look official but cannot be verified on any government portal",
+  THREAT_OF_ARREST_WARRANT: "Arrest warrants cannot be avoided by paying money — that is extortion",
+  DEMAND_FOR_MONEY_TO_CLEAR_NAME: "Police/government agencies never accept UPI payments to clear criminal records",
+  NO_VERIFICATION_ALLOWED: "Scammers block verification — real authorities want you to verify independently",
+  FAKE_OFFICER_NAMES_BADGES: "Fake names and badge numbers cannot be verified — real officers provide verifiable credentials",
+  REMOTE_ACCESS_REQUEST: "Installing remote access apps gives scammers full control of your device and banking apps",
+  OTP_REQUEST: "Legitimate organizations never ask for your OTP — sharing it gives scammers access to your accounts",
+  APK_DOWNLOAD_REQUEST: "Downloading unknown APKs installs malware that steals your data and money",
+  UPI_VERIFICATION_PAYMENT: "UPI payments for 'verification' or 'refundable deposit' are always scams",
+};
+
+function mapSignalsToTactics(signals: HookSignals): HookTactic[] {
+  const tactics: HookTactic[] = [];
+
+  // Map fake authority patterns
+  if (signals.fakeAuthority.length > 0) {
+    tactics.push({
+      tactic: "FAKE_CBI_POLICE_AUTHORITY",
+      evidence: signals.fakeAuthority.slice(0, 3).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.FAKE_CBI_POLICE_AUTHORITY,
+    });
+  }
+
+  // Map digital arrest specifically
+  if (signals.digitalArrest.length > 0) {
+    tactics.push({
+      tactic: "DIGITAL_ARREST_THREAT",
+      evidence: signals.digitalArrest.slice(0, 3).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.DIGITAL_ARREST_THREAT,
+    });
+  }
+
+  // Map isolation/secrecy
+  if (signals.isolationSecrecy.length > 0) {
+    tactics.push({
+      tactic: "ISOLATION_SECRECY_DEMAND",
+      evidence: signals.isolationSecrecy.slice(0, 3).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.ISOLATION_SECRECY_DEMAND,
+    });
+  }
+
+  // Map financial traps with sub-categorization
+  if (signals.financialTraps.length > 0) {
+    const financialText = signals.financialTraps.join(" ").toLowerCase();
+
+    // UPI verification payment: must mention UPI or transfer for verification/clearance
+    // BUT exclude legitimate payments at official .gov.in domains
+    const hasUpiVerification = /upi|transfer.*verif|deposit.*verif|pay.*to\s*(clear|settle|verify)/i.test(financialText);
+    const isLegitGovPayment = /gov\.in|nic\.in|parivahan|vahan|sarathi|official\s*portal/i.test(financialText);
+
+    if (hasUpiVerification && !isLegitGovPayment) {
+      tactics.push({
+        tactic: "UPI_VERIFICATION_PAYMENT",
+        evidence: signals.financialTraps.slice(0, 2).join("; "),
+        whyItsFake: TACTIC_WHY_FAKE.UPI_VERIFICATION_PAYMENT,
+      });
+    }
+    if (/anydesk|teamviewer|rustdesk|screen\s*share|remote\s*access/i.test(financialText)) {
+      tactics.push({
+        tactic: "REMOTE_ACCESS_REQUEST",
+        evidence: signals.financialTraps.slice(0, 2).join("; "),
+        whyItsFake: TACTIC_WHY_FAKE.REMOTE_ACCESS_REQUEST,
+      });
+    }
+    if (/otp|one.time.password/i.test(financialText)) {
+      tactics.push({
+        tactic: "OTP_REQUEST",
+        evidence: signals.financialTraps.slice(0, 2).join("; "),
+        whyItsFake: TACTIC_WHY_FAKE.OTP_REQUEST,
+      });
+    }
+    if (/download|install.*apk|unknown.app/i.test(financialText)) {
+      tactics.push({
+        tactic: "APK_DOWNLOAD_REQUEST",
+        evidence: signals.financialTraps.slice(0, 2).join("; "),
+        whyItsFake: TACTIC_WHY_FAKE.APK_DOWNLOAD_REQUEST,
+      });
+    }
+  }
+
+  // Map urgency
+  if (signals.urgency.length > 0) {
+    tactics.push({
+      tactic: "ARTIFICIAL_COUNTDOWN_DEADLINE",
+      evidence: signals.urgency.slice(0, 3).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.ARTIFICIAL_COUNTDOWN_DEADLINE,
+    });
+  }
+
+  // Map courier/parcel if present in fake authority
+  if (signals.fakeAuthority.some((m) => /courier|customs|parcel|fedex|dhl|bluedart|passport|drugs|heroin|mdma/i.test(m))) {
+    tactics.push({
+      tactic: "FAKE_COURIER_CUSTOMS_PARCEL",
+      evidence: signals.fakeAuthority.filter((m) => /courier|customs|parcel|fedex|dhl|bluedart|passport|drugs|heroin|mdma/i.test(m)).slice(0, 2).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.FAKE_COURIER_CUSTOMS_PARCEL,
+    });
+  }
+
+  // Map KYC/SIM if present - use dedicated kycThreats signal
+  if (signals.kycThreats.length > 0) {
+    tactics.push({
+      tactic: "FAKE_KYC_SUSPENSION_THREAT",
+      evidence: signals.kycThreats.slice(0, 2).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.FAKE_KYC_SUSPENSION_THREAT,
+    });
+  }
+
+  // Map official sounding case numbers
+  if (signals.fakeAuthority.some((m) => /fir|case|warrant|section|ipc|crpc/i.test(m))) {
+    tactics.push({
+      tactic: "OFFICIAL_SOUNDING_CASE_NUMBERS",
+      evidence: signals.fakeAuthority.filter((m) => /fir|case|warrant|section|ipc|crpc/i.test(m)).slice(0, 2).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.OFFICIAL_SOUNDING_CASE_NUMBERS,
+    });
+  }
+
+  // Map arrest warrant threat
+  if (signals.fakeAuthority.some((m) => /arrest|warrant/i.test(m)) && signals.financialTraps.length > 0) {
+    tactics.push({
+      tactic: "THREAT_OF_ARREST_WARRANT",
+      evidence: signals.fakeAuthority.filter((m) => /arrest|warrant/i.test(m)).slice(0, 1).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.THREAT_OF_ARREST_WARRANT,
+    });
+  }
+
+  // Map money to clear name - check both financialTraps and fakeAuthority for "penalty to clear"
+  const clearNameEvidence = [
+    ...signals.financialTraps.filter((m) => /clear|settle|release|refund|name|penalty/i.test(m)),
+    ...signals.fakeAuthority.filter((m) => /penalty.*clear|clear.*penalty|deposit.*clear|clear.*name/i.test(m)),
+  ];
+  if (clearNameEvidence.length > 0) {
+    tactics.push({
+      tactic: "DEMAND_FOR_MONEY_TO_CLEAR_NAME",
+      evidence: clearNameEvidence.slice(0, 2).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.DEMAND_FOR_MONEY_TO_CLEAR_NAME,
+    });
+  }
+
+  // Map no verification allowed
+  if (signals.isolationSecrecy.some((m) => /verif|confirm|check|court\s*order|confidential/i.test(m))) {
+    tactics.push({
+      tactic: "NO_VERIFICATION_ALLOWED",
+      evidence: signals.isolationSecrecy.filter((m) => /verif|confirm|check|court\s*order|confidential/i.test(m)).slice(0, 1).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.NO_VERIFICATION_ALLOWED,
+    });
+  }
+
+  // Map fake officer names/badges
+  if (signals.fakeAuthority.some((m) => /officer|inspector|dcp|acp|commissioner|badge|id\s*[:#]/i.test(m))) {
+    tactics.push({
+      tactic: "FAKE_OFFICER_NAMES_BADGES",
+      evidence: signals.fakeAuthority.filter((m) => /officer|inspector|dcp|acp|commissioner|badge|id\s*[:#]/i.test(m)).slice(0, 2).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.FAKE_OFFICER_NAMES_BADGES,
+    });
+  }
+
+  // Map video call impersonation
+  if (signals.isolationSecrecy.some((m) => /video\s*call|stay\s*on|disconnect/i.test(m))) {
+    tactics.push({
+      tactic: "VIDEO_CALL_IMPERSONATION",
+      evidence: signals.isolationSecrecy.filter((m) => /video\s*call|stay\s*on|disconnect/i.test(m)).slice(0, 1).join("; "),
+      whyItsFake: TACTIC_WHY_FAKE.VIDEO_CALL_IMPERSONATION,
+    });
+  }
+
+  return tactics;
+}
+
+function computeHeuristicScore(signals: HookSignals, tactics: HookTactic[]): number {
+  let score = 0;
+
+  // Base score from risk factors
+  score += signals.riskFactors * 6; // up to 60
+
+  // Boost for specific high-severity tactics
+  const highSeverityTactics = [
+    "DIGITAL_ARREST_THREAT",
+    "UPI_VERIFICATION_PAYMENT",
+    "REMOTE_ACCESS_REQUEST",
+    "OTP_REQUEST",
+    "THREAT_OF_ARREST_WARRANT",
+    "DEMAND_FOR_MONEY_TO_CLEAR_NAME",
+  ];
+
+  for (const tactic of tactics) {
+    if (highSeverityTactics.includes(tactic.tactic)) {
+      score += 15;
+    }
+  }
+
+  // Extra boost for dangerous combinations
+  const tacticNames = tactics.map((t) => t.tactic);
+  if (tacticNames.includes("REMOTE_ACCESS_REQUEST") && tacticNames.includes("FAKE_KYC_SUSPENSION_THREAT")) {
+    score += 30; // KYC + Remote Access = extremely dangerous
+  }
+  if (tacticNames.includes("FAKE_CBI_POLICE_AUTHORITY") && tacticNames.includes("REMOTE_ACCESS_REQUEST")) {
+    score += 20; // Fake authority + Remote Access
+  }
+  if (tacticNames.includes("DIGITAL_ARREST_THREAT") && tacticNames.includes("VIDEO_CALL_IMPERSONATION")) {
+    score += 20; // Digital arrest + video call
+  }
+
+  // Penalty for legitimate indicators
+  score -= signals.safetyFactors * 8; // up to -80
+
+  // Minimum/maximum bounds
+  return clampScore(score);
+}
+
+function determineVerdict(score: number): Verdict {
+  if (score <= 25) return "SAFE";
+  if (score <= 69) return "SUSPICIOUS";
+  return "SCAM_HOOK";
+}
+
+function generateHeadline(verdict: Verdict, signals: HookSignals): string {
+  switch (verdict) {
+    case "SCAM_HOOK":
+      if (signals.digitalArrest.length > 0) return "Hang up. Call family. This is fake.";
+      if (signals.financialTraps.some((m) => /upi|transfer|deposit/i.test(m))) return "Do not pay. Call 1930. Tell family.";
+      if (signals.isolationSecrecy.length > 0) return "Break isolation. Call family now. Call 1930.";
+      return "This is a scam. Call 1930. Tell family.";
+    case "SUSPICIOUS":
+      return "Verify independently. Do not rush. Call 1930 if unsure.";
+    case "SAFE":
+      return "Appears legitimate. No action needed.";
+  }
+}
+
+function generateImmediateSteps(verdict: Verdict, signals: HookSignals): string[] {
+  switch (verdict) {
+    case "SCAM_HOOK":
+      return [
+        "1. Hang up or delete message immediately — do not pay, do not share any details",
+        "2. Call 1930 (National Cybercrime Helpline) and report on Chakshu portal (sancharsaathi.gov.in/chakshu)",
+        "3. Send the family alert message below to a trusted person right now to break isolation",
+      ];
+    case "SUSPICIOUS":
+      return [
+        "1. Do not act urgently — verify independently through official channels",
+        "2. Call the organization on their official number (from website/card, not the message)",
+        "3. If still unsure, call 1930 or report on Chakshu portal",
+      ];
+    case "SAFE":
+      return [
+        "1. Verify the transaction or delivery in your official app or website",
+        "2. No further action needed — this appears to be a genuine notification",
+        "3. Contact official customer care only if you have questions",
+      ];
+  }
+}
+
+function generateFamilyAlertMessage(verdict: Verdict, signals: HookSignals): string {
+  if (verdict === "SCAM_HOOK") {
+    if (signals.digitalArrest.length > 0) {
+      return "SCAM ALERT: Fake police/CBI video call claiming digital arrest. I'm safe. Do not panic. Call me.";
+    }
+    if (signals.financialTraps.some((m) => /upi|transfer|deposit/i.test(m))) {
+      return "SCAM ALERT: Fake authority demanding money via UPI. I'm safe. Do not pay anything. Call me.";
+    }
+    if (signals.fakeAuthority.some((m) => /tra|customs|parcel/i.test(m))) {
+      return "SCAM ALERT: Fake TRAI/Customs message threatening arrest over parcel. I'm safe. Call me.";
+    }
+    return "SCAM ALERT: Someone pretending to be police/CBI is threatening me. I'm safe. Call me immediately.";
+  }
+  if (verdict === "SUSPICIOUS") {
+    return "Suspicious message received. Verifying now. Will update you shortly.";
+  }
+  return "";
+}
+
+export function buildHeuristicFallback(text: string): AnalysisResponse {
+  const signals = extractHookSignals(text);
+  const tactics = mapSignalsToTactics(signals);
+  const riskScore = computeHeuristicScore(signals, tactics);
+  const verdict = determineVerdict(riskScore);
+  const headline = generateHeadline(verdict, signals);
+  const immediateSteps = generateImmediateSteps(verdict, signals);
+  const familyAlertMessage = generateFamilyAlertMessage(verdict, signals);
+
+  // Confidence: higher when more tactics detected or strong legitimate indicators
+  let confidence = 0.6;
+  if (tactics.length >= 3) confidence = 0.85;
+  else if (tactics.length >= 1) confidence = 0.75;
+  if (signals.legitimateIndicators.length >= 2) confidence = Math.max(confidence, 0.9);
+
+  return {
+    verdict,
+    riskScore,
+    headline,
+    hookTacticsDetected: tactics,
+    immediateSteps,
+    familyAlertMessage,
+    confidence: Math.round(confidence * 100) / 100,
+  };
+}
+
+// ============================================================================
+// NORMALIZER - Ensures strict response shape & score-verdict consistency
+// ============================================================================
+
+export function normalizeAnalysisResponse(raw: unknown): AnalysisResponse {
+  // Default safe fallback
+  const defaultSafe: AnalysisResponse = {
+    verdict: "SAFE",
+    riskScore: 0,
+    headline: "Appears legitimate. No action needed.",
+    hookTacticsDetected: [],
+    immediateSteps: [
+      "1. Verify the transaction or delivery in your official app or website",
+      "2. No further action needed — this appears to be a genuine notification",
+      "3. Contact official customer care only if you have questions",
+    ],
+    familyAlertMessage: "",
+    confidence: 0.5,
+  };
+
+  if (!raw || typeof raw !== "object") {
+    return defaultSafe;
+  }
+
+  const r = raw as Record<string, unknown>;
+
+  // Normalize verdict
+  let verdict: Verdict = "SAFE";
+  if (typeof r.verdict === "string") {
+    const v = r.verdict.toUpperCase();
+    if (v === "SCAM_HOOK" || v === "SUSPICIOUS" || v === "SAFE") {
+      verdict = v;
+    }
+  }
+
+  // Normalize riskScore
+  let riskScore = 0;
+  if (typeof r.riskScore === "number" && Number.isFinite(r.riskScore)) {
+    riskScore = clampScore(r.riskScore);
+  } else if (typeof r.riskScore === "string") {
+    const parsed = parseInt(r.riskScore, 10);
+    if (!Number.isNaN(parsed)) riskScore = clampScore(parsed);
+  }
+
+  // Enforce score-verdict consistency
+  const expectedVerdict = determineVerdict(riskScore);
+  verdict = expectedVerdict;
+
+  // Normalize headline
+  let headline = "Analyzing...";
+  if (typeof r.headline === "string" && r.headline.trim().length > 0) {
+    headline = r.headline.trim().slice(0, 120);
+  } else {
+    headline = generateHeadline(verdict, {
+      digitalArrest: [],
+      financialTraps: [],
+      isolationSecrecy: [],
+      fakeAuthority: [],
+      urgency: [],
+      legitimateIndicators: [],
+      kycThreats: [],
+      riskFactors: 0,
+      safetyFactors: 0,
+    } as HookSignals);
+  }
+
+  // Normalize hookTacticsDetected - filter valid items FIRST, then map
+  let hookTacticsDetected: HookTactic[] = [];
+  if (Array.isArray(r.hookTacticsDetected)) {
+    // First filter: only keep objects with all required fields as non-empty strings
+    const validItems = r.hookTacticsDetected.filter((t): t is Record<string, unknown> => {
+      if (!t || typeof t !== "object") return false;
+      return (
+        typeof t.tactic === "string" && t.tactic.trim().length > 0 &&
+        typeof t.evidence === "string" && t.evidence.trim().length > 0 &&
+        typeof t.whyItsFake === "string" && t.whyItsFake.trim().length > 0
+      );
+    });
+
+    hookTacticsDetected = validItems.map((t) => ({
+      tactic: (t.tactic as string).trim().toUpperCase(),
+      evidence: (t.evidence as string).trim().slice(0, 200),
+      whyItsFake: (t.whyItsFake as string).trim().slice(0, 300),
+    }));
+  }
+
+  // Normalize immediateSteps - exactly 3 non-empty strings
+  let immediateSteps: string[] = [];
+  if (Array.isArray(r.immediateSteps)) {
+    immediateSteps = r.immediateSteps
+      .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+      .map((s) => s.trim().slice(0, 200));
+  }
+  if (immediateSteps.length < 3) {
+    // Fill with defaults based on verdict
+    const defaults = generateImmediateSteps(verdict, {
+      digitalArrest: [],
+      financialTraps: [],
+      isolationSecrecy: [],
+      fakeAuthority: [],
+      urgency: [],
+      legitimateIndicators: [],
+      kycThreats: [],
+      riskFactors: 0,
+      safetyFactors: 0,
+    } as HookSignals);
+    while (immediateSteps.length < 3) {
+      immediateSteps.push(defaults[immediateSteps.length] || `Step ${immediateSteps.length + 1}: Verify independently`);
+    }
+  }
+  immediateSteps = immediateSteps.slice(0, 3);
+
+  // Normalize familyAlertMessage
+  let familyAlertMessage = "";
+  if (typeof r.familyAlertMessage === "string") {
+    familyAlertMessage = r.familyAlertMessage.trim().slice(0, 160);
+  }
+  if (verdict === "SCAM_HOOK" && !familyAlertMessage) {
+    familyAlertMessage = "SCAM ALERT: Someone pretending to be authority is threatening me. I'm safe. Call me immediately.";
+  }
+
+  // Normalize confidence
+  let confidence = 0.5;
+  if (typeof r.confidence === "number" && Number.isFinite(r.confidence)) {
+    confidence = Math.max(0, Math.min(1, r.confidence));
+  }
+
+  return {
+    verdict,
+    riskScore,
+    headline,
+    hookTacticsDetected,
+    immediateSteps,
+    familyAlertMessage,
+    confidence,
+  };
+}

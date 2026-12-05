@@ -1,15 +1,18 @@
 /**
- * Fraud Shield - Analysis API Route
+ * Fraud Shield - Analysis API Route (Hardened)
  *
  * Accepts multimodal input (text, image, audio) and returns structured fraud analysis
  * using Google Gemini 2.5 Flash with strict JSON output.
  *
  * Vercel requirement: maxDuration = 60 seconds
+ * - 25s AbortController timeout for Gemini call
+ * - 1 automatic retry on transient 429/503
+ * - Heuristic fallback if Gemini fails
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
-import { prompts } from "@/lib/prompts";
+import { prompts, normalizeAnalysisResponse, buildHeuristicFallback } from "@/lib/prompts";
 
 // ============================================================================
 // VERCEL CONFIGURATION
@@ -18,7 +21,34 @@ import { prompts } from "@/lib/prompts";
 export const maxDuration = 60; // Required for Vercel serverless functions
 
 // ============================================================================
-// TYPES
+// CONSTANTS & CONFIG
+// ============================================================================
+
+const MAX_PAYLOAD_SIZE = 4.2 * 1024 * 1024; // 4.2 MB (under Vercel 4.5 MB limit)
+const GEMINI_TIMEOUT_MS = 25000; // 25 second timeout
+const MAX_RETRIES = 1; // 1 automatic retry on transient errors
+
+const ALLOWED_IMAGE_MIME_TYPES = [
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+  "image/heif",
+];
+
+const ALLOWED_AUDIO_MIME_TYPES = [
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/wav",
+  "audio/mp4",
+  "audio/m4a",
+  "audio/ogg",
+  "audio/webm",
+];
+
+// ============================================================================
+// TYPES (matching new Stage 02 responseSchema)
 // ============================================================================
 
 interface AnalyzeRequest {
@@ -30,22 +60,16 @@ interface AnalyzeRequest {
 }
 
 interface AnalysisResponse {
+  verdict: "SCAM_HOOK" | "SUSPICIOUS" | "SAFE";
   riskScore: number;
-  verdict: "SAFE" | "SUSPICIOUS" | "HIGH_RISK" | "CRITICAL";
-  redFlags: Array<{
-    type: string;
-    description: string;
-    severity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  headline: string;
+  hookTacticsDetected: Array<{
+    tactic: string;
     evidence: string;
+    whyItsFake: string;
   }>;
-  explanation: string;
-  immediateActions: string[];
-  reportingInfo: {
-    showReporting: boolean;
-    cybercrimeHelpline: string;
-    chakshuPortal: string;
-    additionalInfo: string;
-  };
+  immediateSteps: string[];
+  familyAlertMessage: string;
   confidence: number;
 }
 
@@ -68,12 +92,17 @@ function getGeminiClient(): GoogleGenAI {
 }
 
 // ============================================================================
-// REQUEST VALIDATION
+// REQUEST VALIDATION (Hardened)
 // ============================================================================
 
-function validateRequest(body: unknown): AnalyzeRequest {
+function validateRequest(body: unknown, contentLength?: number): AnalyzeRequest {
   if (!body || typeof body !== "object") {
     throw new Error("Invalid request body");
+  }
+
+  // Check payload size
+  if (contentLength && contentLength > MAX_PAYLOAD_SIZE) {
+    throw new Error("Payload too large. Maximum 4.2 MB allowed.");
   }
 
   const record = body as Record<string, unknown>;
@@ -103,6 +132,9 @@ function validateRequest(body: unknown): AnalyzeRequest {
   if (imageBase64 && (!imageMimeType || typeof imageMimeType !== "string")) {
     throw new Error("Image mimeType is required when image is provided");
   }
+  if (imageBase64 && imageMimeType && !ALLOWED_IMAGE_MIME_TYPES.includes((imageMimeType as string).toLowerCase())) {
+    throw new Error(`Unsupported image format: ${imageMimeType}. Allowed: JPEG, PNG, WebP, HEIC`);
+  }
 
   // Validate audio
   if (audioBase64 && typeof audioBase64 !== "string") {
@@ -110,6 +142,9 @@ function validateRequest(body: unknown): AnalyzeRequest {
   }
   if (audioBase64 && (!audioMimeType || typeof audioMimeType !== "string")) {
     throw new Error("Audio mimeType is required when audio is provided");
+  }
+  if (audioBase64 && audioMimeType && !ALLOWED_AUDIO_MIME_TYPES.includes((audioMimeType as string).toLowerCase())) {
+    throw new Error(`Unsupported audio format: ${audioMimeType}. Allowed: MP3, WAV, M4A, OGG, WebM`);
   }
 
   return {
@@ -122,19 +157,99 @@ function validateRequest(body: unknown): AnalyzeRequest {
 }
 
 // ============================================================================
-// MAIN HANDLER
+// GEMINI CALL WITH TIMEOUT & RETRY
+// ============================================================================
+
+async function callGeminiWithRetry(
+  genai: GoogleGenAI,
+  userPrompt: string,
+  contents: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>,
+  attempt = 0
+): Promise<AnalysisResponse> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
+  try {
+    const response = await genai.models.generateContent({
+      model: "gemini-2.5-flash",
+      contents: [
+        {
+          role: "user",
+          parts: contents,
+        },
+      ],
+      config: {
+        systemInstruction: prompts.systemInstruction,
+        responseMimeType: "application/json",
+        responseSchema: prompts.responseSchema,
+        temperature: 0.1,
+        topP: 0.95,
+        topK: 40,
+        maxOutputTokens: 8192,
+      },
+    });
+
+    clearTimeout(timeoutId);
+
+    const responseText = response.text;
+    if (!responseText) {
+      throw new Error("Empty response from Gemini");
+    }
+
+    let rawAnalysis: unknown;
+    try {
+      rawAnalysis = JSON.parse(responseText);
+    } catch (parseError) {
+      console.error("Failed to parse Gemini response:", responseText);
+      throw new Error("Invalid JSON response from AI model");
+    }
+
+    // Normalize through strict sanitizer
+    return normalizeAnalysisResponse(rawAnalysis);
+  } catch (error) {
+    clearTimeout(timeoutId);
+
+    // Check if we should retry
+    const isRetryable =
+      attempt < MAX_RETRIES &&
+      error instanceof Error &&
+      (error.name === "AbortError" ||
+        error.message.includes("429") ||
+        error.message.includes("503") ||
+        error.message.includes("500") ||
+        error.message.includes("timeout") ||
+        error.message.includes("unavailable"));
+
+    if (isRetryable) {
+      console.warn(`Gemini call failed (attempt ${attempt + 1}/${MAX_RETRIES + 1}), retrying...`, error);
+      // Small backoff before retry
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+      return callGeminiWithRetry(genai, userPrompt, contents, attempt + 1);
+    }
+
+    throw error;
+  }
+}
+
+// ============================================================================
+// MAIN POST HANDLER
 // ============================================================================
 
 export async function POST(request: NextRequest): Promise<NextResponse<AnalysisResponse | ErrorResponse>> {
   try {
+    // Get content length for payload size validation
+    const contentLength = request.headers.get("content-length")
+      ? parseInt(request.headers.get("content-length")!, 10)
+      : undefined;
+
     // Parse and validate request
     const body = await request.json();
-    const input = validateRequest(body);
+    const input = validateRequest(body, contentLength);
 
     // Initialize Gemini
     const genai = getGeminiClient();
 
-    // Build the prompt
+    // Build the prompt (includes heuristic signals injection)
     const userPrompt = prompts.buildPrompt(input);
 
     // Prepare content parts for Gemini
@@ -162,61 +277,20 @@ export async function POST(request: NextRequest): Promise<NextResponse<AnalysisR
       });
     }
 
-    // Call Gemini with structured output
-    const response = await genai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: [
-        {
-          role: "user",
-          parts: contents,
-        },
-      ],
-      config: {
-        systemInstruction: prompts.systemInstruction,
-        responseMimeType: "application/json",
-        responseSchema: prompts.responseSchema,
-        temperature: 0.1, // Low temperature for consistent, deterministic output
-        topP: 0.95,
-        topK: 40,
-        maxOutputTokens: 8192,
-      },
-    });
-
-    // Parse response
-    const responseText = response.text;
-    if (!responseText) {
-      throw new Error("Empty response from Gemini");
-    }
-
+    // Call Gemini with timeout & retry, fallback to heuristic on failure
     let analysis: AnalysisResponse;
     try {
-      analysis = JSON.parse(responseText) as AnalysisResponse;
-    } catch (parseError) {
-      console.error("Failed to parse Gemini response:", responseText);
-      throw new Error("Invalid JSON response from AI model");
-    }
+      analysis = await callGeminiWithRetry(genai, userPrompt, contents);
+    } catch (geminiError) {
+      console.error("Gemini analysis failed, falling back to heuristic:", geminiError);
 
-    // Validate response structure
-    if (!analysis || typeof analysis.riskScore !== "number" || !analysis.verdict) {
-      throw new Error("Invalid response structure from AI model");
-    }
+      // Build heuristic fallback from text input (or empty if only image/audio)
+      const fallbackText = input.text || "";
+      analysis = buildHeuristicFallback(fallbackText);
 
-    // Ensure risk score is within bounds
-    analysis.riskScore = Math.max(0, Math.min(100, analysis.riskScore));
-
-    // Ensure verdict matches risk score (safety net)
-    const expectedVerdict = getVerdictFromScore(analysis.riskScore);
-    if (analysis.verdict !== expectedVerdict) {
-      console.warn(`Verdict mismatch: score ${analysis.riskScore} -> ${expectedVerdict}, model gave ${analysis.verdict}`);
-      analysis.verdict = expectedVerdict;
-    }
-
-    // Ensure reporting info is shown for suspicious and above
-    if (analysis.verdict !== "SAFE" && !analysis.reportingInfo?.showReporting) {
-      analysis.reportingInfo = {
-        ...analysis.reportingInfo,
-        showReporting: true,
-      };
+      // Add note about fallback
+      analysis.headline = `[Fallback] ${analysis.headline}`;
+      analysis.confidence = Math.min(analysis.confidence, 0.6);
     }
 
     return NextResponse.json(analysis);
@@ -226,10 +300,24 @@ export async function POST(request: NextRequest): Promise<NextResponse<AnalysisR
     // Handle specific error types
     if (error instanceof Error) {
       // Validation errors
-      if (error.message.includes("required") || error.message.includes("must be") || error.message.includes("too long")) {
+      if (
+        error.message.includes("required") ||
+        error.message.includes("must be") ||
+        error.message.includes("too long") ||
+        error.message.includes("Unsupported") ||
+        error.message.includes("Invalid request")
+      ) {
         return NextResponse.json(
           { error: "VALIDATION_ERROR", message: error.message },
           { status: 400 }
+        );
+      }
+
+      // Payload too large
+      if (error.message.includes("Payload too large") || error.message.includes("413")) {
+        return NextResponse.json(
+          { error: "PAYLOAD_TOO_LARGE", message: "Request too large. Maximum 4.2 MB." },
+          { status: 413 }
         );
       }
 
@@ -259,25 +347,16 @@ export async function POST(request: NextRequest): Promise<NextResponse<AnalysisR
 }
 
 // ============================================================================
-// HELPER FUNCTIONS
-// ============================================================================
-
-function getVerdictFromScore(score: number): "SAFE" | "SUSPICIOUS" | "HIGH_RISK" | "CRITICAL" {
-  if (score <= 20) return "SAFE";
-  if (score <= 50) return "SUSPICIOUS";
-  if (score <= 80) return "HIGH_RISK";
-  return "CRITICAL";
-}
-
-// ============================================================================
 // HEALTH CHECK (GET)
 // ============================================================================
 
 export async function GET(): Promise<NextResponse> {
   return NextResponse.json({
     status: "ok",
+    stage: "Stage 02: The Hook",
     service: "Fraud Shield Analysis API",
     version: "1.0.0",
     model: "gemini-2.5-flash",
+    apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY),
   });
 }

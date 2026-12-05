@@ -8,6 +8,7 @@
  */
 
 import { Type } from "@google/genai";
+import { extractHookSignals, HookSignals, normalizeAnalysisResponse, AnalysisResponse } from "./heuristics";
 
 // ============================================================================
 // RESPONSE SCHEMA - Strict JSON output for Stage 02 Hook Detection
@@ -129,11 +130,14 @@ Detect Hook-stage coercion tactics instantly. Give scared, rushed users a clear,
    - 51-100: SCAM_HOOK (multiple Hook tactics detected, definite coercion scam)
 
 4. **Anti-False-Positive Rules - CRITICAL**:
-   - REAL bank SMS: masked account, specific amount, timestamp, merchant, reference ID, official toll-free → SAFE
-   - REAL courier tracking: AWB number, delivery status, no threats, no payment demand → SAFE
-   - REAL government communication: official .gov.in domain, no urgency/threats, verifiable → SAFE
-   - REAL KYC notice: from bank app/website, no deadline today, branch visit option → SAFE
-   - NEVER flag legitimate messages as SCAM_HOOK
+   - REAL bank SMS: masked account, specific amount, timestamp, merchant, reference ID, official toll-free (1800-xxx-xxxx) → SAFE
+   - REAL courier tracking: AWB number, delivery status, tracking link, no threats, no payment demand → SAFE
+   - REAL government communication: official .gov.in/.nic.in domain, no urgency/threats, verifiable on portal → SAFE
+   - REAL KYC notice: from bank app/website, future deadline (weeks/months), branch visit option, no payment → SAFE
+   - REAL fraud warning SMS from bank: contains "never shares OTP", "never asks for PIN/OTP", official toll-free → SAFE
+   - REAL e-challan/traffic notice: from parivahan.gov.in/vahan, specific violation, payment on gov portal → SAFE
+   - NEVER flag legitimate messages as SCAM_HOOK even if they contain words like "fraud", "blocked", "suspended", "warning", "alert", "verify", "KYC", "arrest" in legitimate context
+   - If legitimate indicators (official toll-free, AWB, future deadline, no payment demand) outweigh risk signals → SAFE
 
 5. **Verdict Mapping**:
    - SAFE: riskScore 0-15, confidence > 0.85
@@ -394,8 +398,36 @@ export const fewShotExamples = [
 ];
 
 // ============================================================================
-// PROMPT BUILDER - Constructs the full prompt for Gemini
+// PROMPT BUILDER - Constructs the full prompt for Gemini with Heuristic Injection
 // ============================================================================
+
+function formatHookSignals(signals: HookSignals): string {
+  const lines: string[] = ["DETERMINISTIC HEURISTIC SIGNALS (cross-check with semantic analysis):"];
+
+  if (signals.fakeAuthority.length > 0) {
+    lines.push(`- Fake Authority Claims: ${signals.fakeAuthority.slice(0, 5).join("; ")}`);
+  }
+  if (signals.digitalArrest.length > 0) {
+    lines.push(`- Digital Arrest Threats: ${signals.digitalArrest.slice(0, 3).join("; ")}`);
+  }
+  if (signals.isolationSecrecy.length > 0) {
+    lines.push(`- Isolation/Secrecy Demands: ${signals.isolationSecrecy.slice(0, 4).join("; ")}`);
+  }
+  if (signals.financialTraps.length > 0) {
+    lines.push(`- Financial/Remote-Access Traps: ${signals.financialTraps.slice(0, 5).join("; ")}`);
+  }
+  if (signals.urgency.length > 0) {
+    lines.push(`- Artificial Urgency/Countdown: ${signals.urgency.slice(0, 3).join("; ")}`);
+  }
+  if (signals.legitimateIndicators.length > 0) {
+    lines.push(`- Legitimate Safety Indicators: ${signals.legitimateIndicators.slice(0, 4).join("; ")}`);
+  }
+
+  lines.push(`- Risk Factor Count: ${signals.riskFactors}/10`);
+  lines.push(`- Safety Factor Count: ${signals.safetyFactors}/10`);
+
+  return lines.join("\n");
+}
 
 export function buildPrompt(input: {
   text?: string;
@@ -406,7 +438,11 @@ export function buildPrompt(input: {
 }): string {
   const parts: string[] = [];
 
+  // Inject heuristic signals if text input exists
   if (input.text) {
+    const signals = extractHookSignals(input.text);
+    parts.push(formatHookSignals(signals));
+    parts.push(""); // blank line separator
     parts.push(`TEXT INPUT:\n${input.text}`);
   }
 
@@ -424,6 +460,8 @@ export function buildPrompt(input: {
 // ============================================================================
 // EXPORTS
 // ============================================================================
+
+export { normalizeAnalysisResponse, extractHookSignals, buildHeuristicFallback, type AnalysisResponse, type HookSignals, type Verdict, type HookTactic } from "./heuristics";
 
 export const prompts = {
   systemInstruction,
